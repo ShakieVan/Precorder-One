@@ -10,10 +10,11 @@ Android app for continuous ring-buffer recording in RAM.
 
 ## Current status
 
-This is a working prototype based on CameraX + MediaCodec.
+Recording runs on Camera2 + MediaCodec, surface to surface; CameraX is only the fallback where that fails.
 Depending on device vendor, additional tuning for color format/encoder may be needed.
 
-Current stable release: `1.0.0`.
+The current release is on the [releases page](https://github.com/ShakieVan/Precorder-One/releases/latest). The notes
+of every version are kept in `docs/release-notes/`, notes on 120/240 fps (German) in `docs/HIGHSPEED_NOTES.md`.
 
 ## Updates & releases
 
@@ -22,8 +23,9 @@ A release is picked up when it is tagged `vX.Y.Z` and has exactly one asset `Pre
 signed with the release key from `key.properties`.
 
 1. Raise `appVersion` in `app/build.gradle.kts` (the versionCode is derived from it) and merge into `main`.
-2. Write release notes, e.g. `RELEASE_NOTES_V1.1.md`.
-3. Run `scripts\release.ps1 -Notes RELEASE_NOTES_V1.1.md` (builds, tags, pushes and uploads the APK).
+2. Write release notes, e.g. `docs\release-notes\RELEASE_NOTES_V1.1.md`.
+3. Run `scripts\release.ps1 -Notes docs\release-notes\RELEASE_NOTES_V1.1.md` (builds, tags, pushes and uploads the
+   APK).
 
 Keep the keystore and `key.properties` backed up. Without the same key, installed apps reject every update.
 

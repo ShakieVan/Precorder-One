@@ -33,7 +33,7 @@ class ExportPipelineTest {
         val ring = ring(512 * 1024, retentionUs = 2_000_000L)
         val format = encodeVideo(ring, fps = 60, frameCount = 240)
         val uri = newClip("slowmo")
-        var exportedFrames = 0
+        val exportedFrames: Int
         ring.beginRead()!!.use { lease ->
             val frames = ClipMuxer.framesToExport(lease)!!
             assertTrue("too few frames: ${frames.size}", frames.size >= 20)

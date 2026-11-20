@@ -1,8 +1,8 @@
 ﻿# Veröffentlicht die aktuelle Version als GitHub-Release, damit der In-App-Updater sie findet.
 #
 #   1. Version in app/build.gradle.kts erhöhen (val appVersion = "X.Y.Z") und auf main committen.
-#   2. Versionshinweise als Markdown-Datei schreiben (z. B. RELEASE_NOTES_V1.1.md).
-#   3. scripts\release.ps1 -Notes RELEASE_NOTES_V1.1.md
+#   2. Versionshinweise als Markdown-Datei schreiben (z. B. docs\release-notes\RELEASE_NOTES_V1.1.md).
+#   3. scripts\release.ps1 -Notes docs\release-notes\RELEASE_NOTES_V1.1.md
 #
 # Das Skript baut die signierte APK, setzt den Tag vX.Y.Z auf den aktuellen Commit und lädt
 # PrecorderOne-X.Y.Z.apk als Release-Asset hoch. GitHub berechnet dabei die SHA-256-Prüfsumme,
