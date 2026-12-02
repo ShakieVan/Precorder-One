@@ -60,6 +60,28 @@
         <item>bottom_right</item>
     </string-array>
 
+    <string-array name="gallery_entries">
+        <item>Galerie von Precorder-One (mit Zeitlupen-Editor)</item>
+        <item>Galerie des Handys</item>
+    </string-array>
+    <string-array name="gallery_values">
+        <item>own</item>
+        <item>system</item>
+    </string-array>
+
+    <string-array name="originals_entries">
+        <item>Nicht aufbewahren</item>
+        <item>Bis 1 GB aufbewahren</item>
+        <item>Bis 4 GB aufbewahren</item>
+        <item>Bis 16 GB aufbewahren</item>
+    </string-array>
+    <string-array name="originals_values">
+        <item>0</item>
+        <item>1</item>
+        <item>4</item>
+        <item>16</item>
+    </string-array>
+
     <string-array name="lens_entries">
         <item>Rückkamera</item>
         <item>Frontkamera</item>

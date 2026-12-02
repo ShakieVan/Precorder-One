@@ -872,11 +872,15 @@ class PrecorderEngine(private val context: Context) {
      *
      * With an [overlay] the clip is re-encoded with the timecode and the speed label in the picture, which takes a
      * while: [onProgress] reports 0..1 of that. [onDone] is always called, on a background thread.
+     *
+     * With [originalsLimitBytes] above 0 the pictures are also kept as recorded ([ClipStore]), so the clip's slow
+     * motion can be changed later; the oldest originals make room once all of them take more than that.
      */
     fun exportClip(
         settings: PrecorderSettings,
         deviceSurfaceRotation: Int,
         overlay: ClipOverlay,
+        originalsLimitBytes: Long = 0L,
         onProgress: (Float) -> Unit = {},
         onDone: (ExportResult) -> Unit
     ) {
@@ -901,6 +905,7 @@ class PrecorderEngine(private val context: Context) {
             }
         }
         val orientationHint = computeOrientationHint(settings, deviceSurfaceRotation)
+        val clip = ClipTarget("precorder_${System.currentTimeMillis()}.mp4", settings, orientationHint, originalsLimitBytes)
         val releaseLeases = {
             lease.close()
             audio?.lease?.close()
@@ -909,9 +914,16 @@ class PrecorderEngine(private val context: Context) {
         ioScope.launch {
             val result = try {
                 if (!overlay.isEmpty) {
-                    exportWithOverlay(lease, format, settings, orientationHint, audio, bitRate, overlay, releaseLeases, onProgress)
+                    exportWithOverlay(lease, format, clip, audio, bitRate, overlay, releaseLeases, onProgress)
                 } else {
-                    ExportResult(exportFrames(lease, format, settings, orientationHint, audio))
+                    val uri = exportFrames(lease, format, clip, audio)
+                    if (uri != null && clip.keepsOriginal) {
+                        ClipMuxer.framesToExport(lease)?.let { frames ->
+                            runCatching { keepOriginal(writeRealTimeCopy(lease, frames, format, audio, orientationHint), clip, frames) }
+                                .onFailure { Log.w(TAG, "Original not kept", it) }
+                        }
+                    }
+                    ExportResult(uri)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Export failed", e)
@@ -927,17 +939,35 @@ class PrecorderEngine(private val context: Context) {
     // frames than its target.
     private fun timeScale(settings: PrecorderSettings) = settings.targetFps.toDouble() / settings.playbackFps.coerceAtLeast(1)
 
+    /** The clip that is being saved: its file name, how it is turned and whether its original is kept. */
+    private class ClipTarget(val name: String, val settings: PrecorderSettings, val orientationHint: Int, val originalsLimitBytes: Long) {
+        val keepsOriginal: Boolean get() = originalsLimitBytes > 0L
+    }
+
     /** Writes the leased frames straight into the clip, as they are. */
     private fun exportFrames(
         lease: EncodedFrameRingBuffer.Lease,
         format: MediaFormat,
-        settings: PrecorderSettings,
-        orientationHint: Int,
+        clip: ClipTarget,
         audio: ClipMuxer.AudioInput?
     ): Uri? {
         val frames = ClipMuxer.framesToExport(lease) ?: return null
-        return writeClip(settings) { fd ->
-            ClipMuxer.write(lease, frames, format, fd, orientationHint, timeScale(settings), audio)
+        return writeClip(clip) { fd ->
+            ClipMuxer.write(lease, frames, format, fd, clip.orientationHint, timeScale(clip.settings), audio)
+        }
+    }
+
+    /**
+     * Makes the real-time copy [copy] the original of [clip]. Its notes start with the slow motion the clip was
+     * saved with, as one region from start to end, so the editor opens with what the finished clip shows.
+     */
+    private fun keepOriginal(copy: File, clip: ClipTarget, frames: List<EncodedFrameRingBuffer.Frame>) {
+        val factor = timeScale(clip.settings)
+        // Past the last picture; the editor cuts the region to the clip's real length.
+        val endUs = frames.last().presentationTimeUs - frames.first().presentationTimeUs + 1_000_000L
+        val regions = if (factor > 1.0) listOf(SlowRegion(0L, endUs, factor)) else emptyList()
+        if (ClipStore.adopt(context, copy, clip.name, ClipMeta(clip.settings.targetFps, regions))) {
+            ClipStore.purge(context, clip.originalsLimitBytes)
         }
     }
 
@@ -950,30 +980,35 @@ class PrecorderEngine(private val context: Context) {
     private fun exportWithOverlay(
         lease: EncodedFrameRingBuffer.Lease,
         format: MediaFormat,
-        settings: PrecorderSettings,
-        orientationHint: Int,
+        clip: ClipTarget,
         audio: ClipMuxer.AudioInput?,
         liveBitRate: Int,
         overlay: ClipOverlay,
         releaseLeases: () -> Unit,
         onProgress: (Float) -> Unit
     ): ExportResult {
+        val settings = clip.settings
+        val orientationHint = clip.orientationHint
         val frames = ClipMuxer.framesToExport(lease) ?: return ExportResult(null)
-        val copy = runCatching { writeRealTimeCopy(lease, frames, format, audio) }
+        val copy = runCatching { writeRealTimeCopy(lease, frames, format, audio, orientationHint) }
             .onFailure { Log.w(TAG, "No room for the copy to burn the overlay into", it) }
             .getOrNull()
-            ?: return ExportResult(exportFrames(lease, format, settings, orientationHint, audio), overlayMissing = true)
+            ?: return ExportResult(exportFrames(lease, format, clip, audio), overlayMissing = true)
+        // The frames themselves go back to the ring; their times are all the notes of the original need.
+        val frameTimes = listOf(frames.first(), frames.last())
         releaseLeases()
+        var saved = false
         try {
             val timeScale = timeScale(settings)
             // Bits per picture as recorded plus a reserve, so that encoding a second time costs no visible quality.
             val bitRate = (liveBitRate.toLong() * settings.playbackFps / settings.targetFps.coerceAtLeast(1) * 13 / 10)
                 .coerceIn(MIN_BIT_RATE.toLong(), MAX_BIT_RATE.toLong()).toInt()
             val startMs = SystemClock.elapsedRealtime()
-            val burned = writeClip(settings) { fd ->
+            val burned = writeClip(clip) { fd ->
                 TimecodeBurner.burn(copy, fd, orientationHint, timeScale, settings.playbackFps, bitRate, overlay, onProgress)
             }
             if (burned != null) {
+                saved = true
                 Log.i(
                     TAG,
                     "OVERLAY burnt into ${frames.size} frames in ${SystemClock.elapsedRealtime() - startMs} ms at $bitRate bit/s: " +
@@ -981,27 +1016,32 @@ class PrecorderEngine(private val context: Context) {
                 )
                 return ExportResult(burned)
             }
-            val plain = writeClip(settings) { fd -> ClipMuxer.copy(copy, fd, orientationHint, timeScale) }
+            val plain = writeClip(clip) { fd -> ClipMuxer.copy(copy, fd, orientationHint, timeScale) }
+            saved = plain != null
             return ExportResult(plain, overlayMissing = true)
         } finally {
-            copy.delete()
+            if (saved && clip.keepsOriginal) {
+                runCatching { keepOriginal(copy, clip, frameTimes) }.onFailure { Log.w(TAG, "Original not kept", it) }
+            } else {
+                copy.delete()
+            }
         }
     }
 
-    /** The leased frames as a real-time MP4 in the cache: no turn, no slow motion; [TimecodeBurner] adds both. */
+    /**
+     * The leased frames as a real-time MP4 beside the originals: turned like the clip, without slow motion, which
+     * [TimecodeBurner] adds. It can become the clip's original, see [keepOriginal].
+     */
     private fun writeRealTimeCopy(
         lease: EncodedFrameRingBuffer.Lease,
         frames: List<EncodedFrameRingBuffer.Frame>,
         format: MediaFormat,
-        audio: ClipMuxer.AudioInput?
+        audio: ClipMuxer.AudioInput?,
+        orientationHint: Int
     ): File {
-        val dir = File(context.cacheDir, "export").apply { mkdirs() }
-        // Left behind when the app was killed while saving.
-        val staleBefore = System.currentTimeMillis() - STALE_COPY_MS
-        dir.listFiles()?.filter { it.lastModified() < staleBefore }?.forEach { it.delete() }
-        val file = File(dir, "clip_${System.nanoTime()}.mp4")
+        val file = ClipStore.newTemp(context)
         try {
-            RandomAccessFile(file, "rw").use { ClipMuxer.write(lease, frames, format, it.fd, 0, 1.0, audio) }
+            RandomAccessFile(file, "rw").use { ClipMuxer.write(lease, frames, format, it.fd, orientationHint, 1.0, audio) }
         } catch (e: Exception) {
             file.delete()
             throw e
@@ -1010,8 +1050,8 @@ class PrecorderEngine(private val context: Context) {
     }
 
     /** Creates the clip's file and lets [write] fill it; a failed attempt leaves no file behind. */
-    private fun writeClip(settings: PrecorderSettings, write: (FileDescriptor) -> Unit): Uri? {
-        val output = createOutputTarget(settings) ?: return null
+    private fun writeClip(clip: ClipTarget, write: (FileDescriptor) -> Unit): Uri? {
+        val output = createOutputTarget(clip.settings, clip.name) ?: return null
         return runCatching {
             write(output.fileDescriptor ?: error("No output file descriptor"))
             output.markCompleted()
@@ -1182,8 +1222,7 @@ class PrecorderEngine(private val context: Context) {
         }
     }
 
-    private fun createOutputTarget(settings: PrecorderSettings): OutputTarget? {
-        val fileName = "precorder_${System.currentTimeMillis()}.mp4"
+    private fun createOutputTarget(settings: PrecorderSettings, fileName: String): OutputTarget? {
         val resolver = context.contentResolver
 
         val configuredFolder = settings.outputFolderUri
@@ -1315,6 +1354,5 @@ class PrecorderEngine(private val context: Context) {
         private const val MIN_BIT_RATE = 4_000_000
         private const val MAX_BIT_RATE = 80_000_000
         private const val MIN_RING_BUDGET_BYTES = 128L shl 20
-        private const val STALE_COPY_MS = 10 * 60_000L
     }
 }

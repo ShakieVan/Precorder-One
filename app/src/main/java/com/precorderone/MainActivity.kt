@@ -45,6 +45,8 @@ import com.precorderone.camera.SpeedLabel
 import com.precorderone.data.PrecorderSettings
 import com.precorderone.data.SettingsRepository
 import com.precorderone.databinding.ActivityMainBinding
+import com.precorderone.ui.ClipActivity
+import com.precorderone.ui.GalleryActivity
 import com.precorderone.ui.GalleryHostActivity
 import com.precorderone.ui.QuickSettingsSheet
 import com.precorderone.ui.SettingsActivity
@@ -548,6 +550,7 @@ class MainActivity : AppCompatActivity() {
             settings,
             currentPhysicalRotation,
             overlay = clipOverlay(settings),
+            originalsLimitBytes = settingsRepository.originalsLimitBytes(),
             // Burning the overlay in takes a while for long clips: show how far it is.
             onProgress = { progress ->
                 runOnUiThread {
@@ -637,14 +640,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Thumbnail tap: the gallery in the clips' album (Samsung), otherwise the clip in the gallery. */
+    /**
+     * Thumbnail tap: the app's own gallery, or as the settings say the phone's: the clips' album (Samsung), otherwise
+     * the clip in the gallery.
+     */
     private fun openClipAlbum() {
+        if (settingsRepository.useOwnGallery()) {
+            startActivity(Intent(this, GalleryActivity::class.java))
+            return
+        }
         val uri = lastClipUri ?: return
         startActivity(Intent(this, GalleryHostActivity::class.java).setData(uri))
     }
 
     private fun openLastClip() {
         val uri = lastClipUri ?: return
+        if (settingsRepository.useOwnGallery()) {
+            startActivity(Intent(this, ClipActivity::class.java).setData(uri))
+            return
+        }
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "video/mp4")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

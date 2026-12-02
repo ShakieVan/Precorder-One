@@ -2,7 +2,6 @@ package com.precorderone.camera
 
 import android.media.Image
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -192,6 +191,53 @@ class TimecodeBurnerTest {
         assertEquals(before, after)
     }
 
+    /**
+     * Slow motion in one region only, as the editor sets it: half a second of a two-second clip four times slower.
+     * The label is there in that region and nowhere else, the timecode all the way through, and where the clip plays
+     * at its own speed every second picture is left out (60 fps recorded, 30 wanted).
+     */
+    @Test
+    fun slowMotionRegionCarriesItsLabelAndTheRestIsThinnedOut() {
+        val source = sourceClip(fps = 60, frameCount = 120)
+        val uri = newClip("timecode_region")
+        val plan = SpeedPlan(listOf(SlowRegion(500_000L, 1_000_000L, 4.0)), 2_000_000L)
+        write(uri) { fd ->
+            TimecodeBurner.burn(
+                source, fd, orientationHint = 0,
+                plan = BurnPlan.regions(plan, Corner.TOP_LEFT, minFrameGapUs = 1_000_000L / 30) { "Zeitlupe 4×" },
+                frameRate = 30, bitRate = 3_000_000
+            )
+        }
+        val burned = decode(uri)
+        source.delete()
+
+        // 15 pictures before the region, all 30 of it, 30 after it.
+        assertTrue("${burned.size} pictures", burned.size in 72..78)
+        // 0.5 s as recorded, 2 s of slow motion, 1 s as recorded.
+        assertEquals(3_483_000.0, burned.last().ptsUs.toDouble(), 40_000.0)
+        val timecode = Region(0, 0, 200, 60)
+        val label = Region(400, 0, 640, 60)
+        var labelled = 0
+        var plain = 0
+        burned.forEachIndexed { index, frame ->
+            assertTrue("frame $index: timecode missing", frame.white(timecode) > 40)
+            assertEquals("frame $index: white outside the boxes", 0, frame.whiteOutside(timecode, label))
+            when {
+                frame.ptsUs in 520_000L..2_480_000L -> {
+                    assertTrue("frame $index at ${frame.ptsUs} us: label missing", frame.white(label) > 40)
+                    labelled++
+                }
+                frame.ptsUs < 480_000L || frame.ptsUs > 2_520_000L -> {
+                    assertEquals("frame $index at ${frame.ptsUs} us: label outside the region", 0, frame.white(label))
+                    plain++
+                }
+            }
+        }
+        assertTrue("label on $labelled pictures, none on $plain", labelled >= 27 && plain >= 40)
+        // Never more than 30 pictures per second.
+        burned.zipWithNext().forEach { (first, second) -> assertTrue("gap ${second.ptsUs - first.ptsUs}", second.ptsUs - first.ptsUs > 28_000L) }
+    }
+
     /** What is saved when burning fails: the copy as it is, turned and stretched like the clip was meant to be. */
     @Test
     fun plainCopyKeepsFramesTurnAndSlowMotion() {
@@ -208,34 +254,8 @@ class TimecodeBurnerTest {
         assertEquals(0, copied.first().whiteOutside(Region(0, 0, 0, 0)))
     }
 
-    /** The real-time copy the engine makes of the ring before it burns the timecode in. */
-    private fun sourceClip(fps: Int, frameCount: Int, toneSeconds: Int = 0): File {
-        val videoRing = ring(8 * 1024 * 1024, retentionUs = 60_000_000L)
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            setInteger(MediaFormat.KEY_BIT_RATE, 3_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-        val videoFormat = encode(MediaFormat.MIMETYPE_VIDEO_AVC, format, videoRing, frameCount, { index -> index * 1_000_000L / fps }) { codec, inIndex, index ->
-            fillFrame(codec.getInputImage(inIndex)!!, index)
-            width * height * 3 / 2
-        }
-        val audioRing = if (toneSeconds > 0) ring(1024 * 1024, retentionUs = 60_000_000L) else null
-        val audioFormat = audioRing?.let { encodeTone(it, toneSeconds) }
-        val file = File(context.cacheDir, "timecode_test_${System.nanoTime()}.mp4")
-        val audioLease = audioRing?.beginRead()
-        videoRing.beginRead()!!.use { lease ->
-            val audio = if (audioLease != null && audioFormat != null) ClipMuxer.AudioInput(audioLease, audioFormat) else null
-            RandomAccessFile(file, "rw").use {
-                ClipMuxer.write(lease, ClipMuxer.framesToExport(lease)!!, videoFormat, it.fd, 0, 1.0, audio)
-            }
-        }
-        audioLease?.close()
-        videoRing.close()
-        audioRing?.close()
-        return file
-    }
+    private fun sourceClip(fps: Int, frameCount: Int, toneSeconds: Int = 0): File =
+        ExportTestSupport.sourceClip(fps, frameCount, toneSeconds, width, height)
 
     private fun write(uri: Uri, block: (FileDescriptor) -> Unit) {
         context.contentResolver.openFileDescriptor(uri, "rw")!!.use { block(it.fileDescriptor) }
@@ -375,29 +395,6 @@ class TimecodeBurnerTest {
             }
         }
         return out
-    }
-
-    /**
-     * Moving stripes on a background that changes from frame to frame, at most mid grey, and a brighter block at
-     * the top left that tells a flipped or turned picture from a correct one.
-     */
-    private fun fillFrame(image: Image, index: Int) {
-        val luma = image.planes[0]
-        val base = 30 + index % 40
-        for (row in 0 until image.height) {
-            for (col in 0 until image.width) {
-                val value = if (row < 80 && col < 80) 150 else base + ((col + row + index * 6) / 24) % 2 * 30
-                luma.buffer.put(row * luma.rowStride + col * luma.pixelStride, value.toByte())
-            }
-        }
-        for (planeIndex in 1..2) {
-            val plane = image.planes[planeIndex]
-            for (row in 0 until image.height / 2) {
-                for (col in 0 until image.width / 2) {
-                    plane.buffer.put(row * plane.rowStride + col * plane.pixelStride, 128.toByte())
-                }
-            }
-        }
     }
 
     private companion object {

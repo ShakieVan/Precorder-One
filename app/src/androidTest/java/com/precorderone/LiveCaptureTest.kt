@@ -15,7 +15,11 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.precorderone.camera.ClipLibrary
+import com.precorderone.camera.ClipRenderer
+import com.precorderone.camera.ClipStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -104,6 +108,19 @@ class LiveCaptureTest {
                     // No setting records less than 720p on a phone of today; 256x144 once slipped through at 60 fps.
                     assertTrue("picture only ${first.width}x${first.height}", minOf(first.width, first.height) >= 720)
 
+                    // Beside the finished clip its original is kept for the editor: every picture at the speed it
+                    // was recorded at, and in its notes the slow motion the clip was saved with.
+                    val name = ClipLibrary.nameOf(context, first.uri)!!
+                    val original = ClipStore.original(context, name)
+                    assertNotNull("original of $name not kept", original)
+                    val originalSeconds = ClipRenderer.describe(original!!).durationUs / 1_000_000.0
+                    assertTrue("original covers $originalSeconds s", originalSeconds > loop * 0.8 && originalSeconds < loop + 2)
+                    val meta = ClipStore.meta(context, name)
+                    assertNotNull("notes of $name missing", meta)
+                    assertEquals(recordFps, meta!!.recordFps)
+                    assertEquals(if (recordFps > playback) listOf(stretch) else emptyList<Double>(), meta.regions.map { it.factor })
+                    Log.i(TAG, "ORIGINAL $name: ${original.length() / 1024} KiB, $originalSeconds s, regions ${meta.regions}")
+
                     // The buffer must not have started over while the first clip was saved ...
                     assertEquals(ready, status(scenario))
                     // ... and what was recorded meanwhile must be there without a hole.
@@ -116,7 +133,13 @@ class LiveCaptureTest {
                 }
             }
         } finally {
-            if (!keep) saved.forEach { context.contentResolver.delete(it.uri, null, null) }
+            if (!keep) {
+                saved.forEach { clip ->
+                    val name = ClipLibrary.nameOf(context, clip.uri)
+                    context.contentResolver.delete(clip.uri, null, null)
+                    if (name != null) ClipStore.delete(context, name)
+                }
+            }
         }
     }
 

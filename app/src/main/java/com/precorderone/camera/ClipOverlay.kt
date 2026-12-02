@@ -44,7 +44,12 @@ internal object SpeedLabel {
     fun factor(recordFps: Int, playbackFps: Int, decimalSeparator: Char): String {
         val faster = max(recordFps, playbackFps).coerceAtLeast(1)
         val slower = min(recordFps, playbackFps).coerceAtLeast(1)
-        val hundredths = (faster * 100.0 / slower).roundToInt()
+        return factor(faster.toDouble() / slower, decimalSeparator)
+    }
+
+    /** [value] the same way: 8.0 is "8", 2.5 is "2,5". */
+    fun factor(value: Double, decimalSeparator: Char): String {
+        val hundredths = (value * 100.0).roundToInt()
         val whole = hundredths / 100
         val fraction = hundredths % 100
         return when {

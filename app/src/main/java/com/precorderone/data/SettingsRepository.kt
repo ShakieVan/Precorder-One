@@ -43,6 +43,16 @@ class SettingsRepository(context: Context) {
     /** "Zeitlupe 8×" / "Zeitraffer 2×" in clips that do not play at the speed they were recorded at. */
     fun showSpeedLabel(): Boolean = prefs.getBoolean(KEY_SPEED_LABEL, true)
 
+    /** Thumbnail and "Ansehen" open the app's own gallery with the editor; false: the phone's gallery, as before. */
+    fun useOwnGallery(): Boolean = prefs.getString(KEY_GALLERY_APP, "own") != "system"
+
+    /**
+     * How much room the originals of saved clips may take; 0 keeps none. Without its original a clip cannot be
+     * edited later.
+     */
+    fun originalsLimitBytes(): Long =
+        (prefs.getString(KEY_ORIGINALS_LIMIT_GB, "4")?.toLongOrNull()?.coerceIn(0L, 64L) ?: 4L) shl 30
+
     fun save(settings: PrecorderSettings) {
         prefs.edit()
             .putString(KEY_LOOP_SECONDS, settings.loopSeconds.toString())
@@ -75,5 +85,7 @@ class SettingsRepository(context: Context) {
         const val KEY_BURN_TIMECODE = "burn_timecode"
         const val KEY_TIMECODE_CORNER = "timecode_corner"
         const val KEY_SPEED_LABEL = "speed_label"
+        const val KEY_GALLERY_APP = "gallery_app"
+        const val KEY_ORIGINALS_LIMIT_GB = "originals_limit_gb"
     }
 }

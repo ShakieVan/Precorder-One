@@ -114,6 +114,24 @@
             app:iconSpaceReserved="false"
             app:key="output_uri"
             app:title="Speicherort" />
+
+        <ListPreference
+            app:defaultValue="own"
+            app:entries="@array/gallery_entries"
+            app:entryValues="@array/gallery_values"
+            app:iconSpaceReserved="false"
+            app:key="gallery_app"
+            app:title="@string/pref_gallery_title"
+            app:useSimpleSummaryProvider="true" />
+
+        <ListPreference
+            app:defaultValue="4"
+            app:entries="@array/originals_entries"
+            app:entryValues="@array/originals_values"
+            app:iconSpaceReserved="false"
+            app:key="originals_limit_gb"
+            app:title="@string/pref_originals_title"
+            app:useSimpleSummaryProvider="true" />
     </PreferenceCategory>
 
     <PreferenceCategory

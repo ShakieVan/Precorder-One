@@ -38,6 +38,53 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * What [TimecodeBurner] makes of a clip: where the timecode goes ([timecode], null: none), which speed labels there
+ * are ([labels], e.g. "Zeitlupe 4×") and, for each picture by its recording time since the first one, when it is
+ * shown ([playbackUs]) and which label it carries ([labelAt]: index into [labels], -1 for none).
+ *
+ * With [minFrameGapUs] above 0 pictures that would follow each other faster than that are left out, see [FramePacer].
+ * Sound can only be kept ([keepSound]) when the whole clip plays at the speed it was recorded at.
+ */
+internal class BurnPlan(
+    val timecode: Corner?,
+    val labels: List<String>,
+    val keepSound: Boolean,
+    val minFrameGapUs: Long = 0L,
+    val playbackUs: (Long) -> Long,
+    val labelAt: (Long) -> Int
+) {
+    /** The speed label sits in an upper corner: top right, or top left when the timecode is top right. */
+    val speedCorner: Corner get() = if (timecode == Corner.TOP_RIGHT) Corner.TOP_LEFT else Corner.TOP_RIGHT
+
+    companion object {
+        /** A clip stretched by [timeScale] from start to end, with [overlay]'s label on every picture. */
+        fun constant(overlay: ClipOverlay, timeScale: Double) = BurnPlan(
+            timecode = overlay.timecode,
+            labels = listOfNotNull(overlay.speedLabel),
+            keepSound = timeScale == 1.0,
+            playbackUs = { clipUs -> (clipUs * timeScale).toLong() },
+            labelAt = { if (overlay.speedLabel != null) 0 else -1 }
+        )
+
+        /**
+         * A clip with slow-motion regions: each region carries the label [labelOf] gives for its factor (null: no
+         * labels at all), everything else plays as recorded and carries none.
+         */
+        fun regions(plan: SpeedPlan, timecode: Corner?, minFrameGapUs: Long, labelOf: ((Double) -> String)?): BurnPlan {
+            val factors = if (labelOf != null) plan.regions.map { it.factor }.distinct() else emptyList()
+            return BurnPlan(
+                timecode = timecode,
+                labels = factors.map { labelOf!!(it) },
+                keepSound = plan.regions.isEmpty(),
+                minFrameGapUs = minFrameGapUs,
+                playbackUs = plan::playbackUs,
+                labelAt = { clipUs -> plan.regionAt(clipUs)?.let { factors.indexOf(it.factor) } ?: -1 }
+            )
+        }
+    }
+}
+
+/**
  * Burns the running time and the speed label into a saved clip: decoder -> OpenGL (picture plus overlay) -> encoder
  * -> MP4.
  *
@@ -69,6 +116,20 @@ internal object TimecodeBurner {
         bitRate: Int,
         overlay: ClipOverlay,
         onProgress: (Float) -> Unit = {}
+    ) = burn(input, output, orientationHint, BurnPlan.constant(overlay, timeScale), frameRate, bitRate, onProgress)
+
+    /**
+     * The same for any [plan]: slow motion in some regions only, each with its own label, and pictures thinned out
+     * where the clip plays at its own speed.
+     */
+    fun burn(
+        input: File,
+        output: FileDescriptor,
+        orientationHint: Int,
+        plan: BurnPlan,
+        frameRate: Int,
+        bitRate: Int,
+        onProgress: (Float) -> Unit = {}
     ) {
         val extractor = MediaExtractor()
         var audioExtractor: MediaExtractor? = null
@@ -90,7 +151,7 @@ internal object TimecodeBurner {
             val height = sourceFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val durationUs = if (sourceFormat.containsKey(MediaFormat.KEY_DURATION)) sourceFormat.getLong(MediaFormat.KEY_DURATION) else 0L
 
-            val audioIndex = if (timeScale == 1.0) trackIndex(extractor, "audio/") else -1
+            val audioIndex = if (plan.keepSound) trackIndex(extractor, "audio/") else -1
             val audioFormat = if (audioIndex >= 0) extractor.getTrackFormat(audioIndex) else null
             if (audioIndex >= 0) {
                 audioExtractor = MediaExtractor().apply {
@@ -104,7 +165,7 @@ internal object TimecodeBurner {
             val encoderSurface = encoder.createInputSurface().also { encoderSurfaceRef = it }
             encoder.start()
 
-            val stage = GlStage(encoderSurface, width, height, orientationHint, overlay).also { stageRef = it }
+            val stage = GlStage(encoderSurface, width, height, orientationHint, plan).also { stageRef = it }
 
             // With a rotation in its format the decoder would turn the frames on their way to the surface. They have
             // to stay as stored; the turn remains a note in the new file, as in the original.
@@ -122,6 +183,7 @@ internal object TimecodeBurner {
             val audioInfo = MediaCodec.BufferInfo()
             val audioBuffer = audioFormat?.let { ByteBuffer.allocateDirect(maxInputSize(it, 64 * 1024)) }
             val glyphs = IntArray(Timecode.LENGTH)
+            val pacer = if (plan.minFrameGapUs > 0L) FramePacer(plan.minFrameGapUs) else null
             var firstPtsUs = -1L
             var inputDone = false
             var decoderDone = false
@@ -171,14 +233,18 @@ internal object TimecodeBurner {
                         val render = info.size > 0
                         val ptsUs = info.presentationTimeUs
                         val endOfStream = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        decoder.releaseOutputBuffer(outIndex, render)
-                        if (render) {
-                            if (firstPtsUs < 0) firstPtsUs = ptsUs
-                            val clipUs = ptsUs - firstPtsUs
-                            val playbackUs = (clipUs * timeScale).toLong()
+                        if (render && firstPtsUs < 0) firstPtsUs = ptsUs
+                        val clipUs = ptsUs - firstPtsUs
+                        val playbackUs = plan.playbackUs(clipUs)
+                        // A picture that is left out never reaches the graphics chip.
+                        val shown = render && (pacer?.keep(playbackUs) ?: true)
+                        decoder.releaseOutputBuffer(outIndex, shown)
+                        if (shown) {
                             stage.awaitFrame()
-                            stage.draw(Timecode.glyphs(clipUs, glyphs), SpeedLabel.dotVisible(playbackUs))
+                            stage.draw(Timecode.glyphs(clipUs, glyphs), plan.labelAt(clipUs), SpeedLabel.dotVisible(playbackUs))
                             stage.present(playbackUs * 1000L)
+                        }
+                        if (render) {
                             if (durationUs > 0) {
                                 val percent = (clipUs * 100 / durationUs).toInt().coerceIn(0, 100)
                                 if (percent != lastPercent) {
@@ -286,19 +352,19 @@ internal object TimecodeBurner {
 
     /**
      * Everything the overlay is drawn from, in one texture: the glyphs 0..9 and the colon side by side, a filled cell
-     * for the boxes behind the text and the dot; below them the speed label [label] in one piece, if there is one.
+     * for the boxes behind the text and the dot; below them each speed label of [labelTexts] in one piece.
      */
-    private class OverlayAtlas(textSize: Float, label: String?) {
+    private class OverlayAtlas(textSize: Float, labelTexts: List<String>) {
         val digitWidth: Int
         val colonWidth: Int
         val glyphHeight: Int
         val dotSize: Int
-        val labelWidth: Int
+        val labelWidths: List<Int>
         val bitmap: Bitmap
         val glyphs: Array<Cell>
         val solid: Cell
         val dot: Cell
-        val label: Cell?
+        val labels: List<Cell>
 
         init {
             // Monospace: every digit is equally wide, so the text does not wobble while it counts. It is also the one
@@ -314,10 +380,10 @@ internal object TimecodeBurner {
             digitWidth = ceil((0..9).maxOf { paint.measureText(it.toString()) }).toInt()
             colonWidth = (digitWidth * 0.6f).roundToInt()
             dotSize = SpeedLabel.dotSize(glyphHeight)
-            labelWidth = if (label != null) ceil(paint.measureText(label)).toInt() else 0
+            labelWidths = labelTexts.map { ceil(paint.measureText(it)).toInt() }
             val firstRow = 10 * (digitWidth + GAP) + colonWidth + GAP + SOLID_WIDTH + GAP + dotSize
-            val width = max(firstRow, labelWidth)
-            val height = if (label != null) 2 * glyphHeight + GAP else glyphHeight
+            val width = max(firstRow, labelWidths.maxOrNull() ?: 0)
+            val height = glyphHeight + labelTexts.size * (glyphHeight + GAP)
             bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             fun cell(x: Int, y: Int, cellWidth: Int, cellHeight: Int) =
@@ -337,11 +403,11 @@ internal object TimecodeBurner {
             x += SOLID_WIDTH + GAP
             canvas.drawCircle(x + dotSize / 2f, dotSize / 2f, dotSize / 2f, paint)
             dot = cell(x, 0, dotSize, dotSize)
-            this.label = label?.let {
-                val top = glyphHeight + GAP
-                paint.textAlign = Paint.Align.LEFT
-                canvas.drawText(it, 0f, (top - metrics.ascent).toFloat(), paint)
-                cell(0, top, labelWidth, glyphHeight)
+            paint.textAlign = Paint.Align.LEFT
+            labels = labelTexts.mapIndexed { row, text ->
+                val top = (row + 1) * (glyphHeight + GAP)
+                canvas.drawText(text, 0f, (top - metrics.ascent).toFloat(), paint)
+                cell(0, top, labelWidths[row], glyphHeight)
             }
         }
 
@@ -360,7 +426,7 @@ internal object TimecodeBurner {
         private val width: Int,
         private val height: Int,
         orientationHint: Int,
-        private val overlay: ClipOverlay
+        private val plan: BurnPlan
     ) {
         private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -391,7 +457,7 @@ internal object TimecodeBurner {
         private val corners = FloatArray(8)
         private lateinit var atlas: OverlayAtlas
         private var timecodeLayout: TimecodeLayout? = null
-        private var speedLayout: SpeedLabelLayout? = null
+        private var speedLayouts: List<SpeedLabelLayout> = emptyList()
 
         init {
             try {
@@ -441,12 +507,12 @@ internal object TimecodeBurner {
             setTextureParameters(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
 
             val turned = orientationHint == 90 || orientationHint == 270
-            atlas = OverlayAtlas(Timecode.textSize(if (turned) height else width, if (turned) width else height), overlay.speedLabel)
-            timecodeLayout = overlay.timecode?.let { corner ->
+            atlas = OverlayAtlas(Timecode.textSize(if (turned) height else width, if (turned) width else height), plan.labels)
+            timecodeLayout = plan.timecode?.let { corner ->
                 TimecodeLayout(width, height, orientationHint, corner, atlas.digitWidth, atlas.colonWidth, atlas.glyphHeight)
             }
-            speedLayout = overlay.speedLabel?.let {
-                SpeedLabelLayout(width, height, orientationHint, overlay.speedCorner, atlas.labelWidth, atlas.dotSize, atlas.glyphHeight)
+            speedLayouts = atlas.labelWidths.map { labelWidth ->
+                SpeedLabelLayout(width, height, orientationHint, plan.speedCorner, labelWidth, atlas.dotSize, atlas.glyphHeight)
             }
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, atlasTexture)
             setTextureParameters(GLES20.GL_TEXTURE_2D)
@@ -479,8 +545,11 @@ internal object TimecodeBurner {
             surfaceTexture!!.updateTexImage()
         }
 
-        /** Paints the current frame with the timecode [glyphs] and the speed label, its dot only if [dotVisible]. */
-        fun draw(glyphs: IntArray, dotVisible: Boolean) {
+        /**
+         * Paints the current frame with the timecode [glyphs] and speed label number [labelIndex] (-1: none), its dot
+         * only if [dotVisible].
+         */
+        fun draw(glyphs: IntArray, labelIndex: Int, dotVisible: Boolean) {
             surfaceTexture!!.getTransformMatrix(texMatrix)
             GLES20.glViewport(0, 0, width, height)
 
@@ -496,8 +565,8 @@ internal object TimecodeBurner {
             // Boxes first, then all that is white, then the dot. From frame to frame only the cells of the timecode
             // change, and whether the dot is there.
             val timecode = timecodeLayout
-            val speed = speedLayout
-            val label = atlas.label
+            val speed = speedLayouts.getOrNull(labelIndex)
+            val label = atlas.labels.getOrNull(labelIndex)
             var boxes = 0
             var whites = 0
             var dots = 0

@@ -55,6 +55,34 @@
     <string name="pref_keys_title">Auslösen mit Tasten</string>
     <string name="pref_keys_summary">Lautstärketasten, Bluetooth-Fernauslöser, Kamera- und Kopfhörertaste</string>
 
+    <!-- Eigene Galerie und Zeitlupen-Editor -->
+    <string name="gallery_title">Clips</string>
+    <string name="gallery_empty">Noch keine Clips gespeichert.</string>
+    <string name="gallery_open_system">Galerie des Handys öffnen</string>
+    <string name="clip_editable">Zeitlupe bearbeitbar</string>
+    <string name="clip_play">Abspielen</string>
+    <string name="clip_play_failed">Der Clip lässt sich nicht abspielen.</string>
+    <string name="clip_share">Teilen</string>
+    <string name="clip_delete">Löschen</string>
+    <string name="clip_delete_title">Clip löschen?</string>
+    <string name="clip_delete_message">Der Clip wird endgültig gelöscht, mit seinem Original.</string>
+    <string name="clip_delete_failed">Der Clip konnte nicht gelöscht werden.</string>
+    <string name="clip_cancel">Abbrechen</string>
+    <string name="clip_save">Speichern</string>
+    <string name="clip_rendering">Clip wird neu berechnet … %1$d %%</string>
+    <string name="clip_add_region">+ Zeitlupe</string>
+    <string name="clip_remove_region">Zeitlupen-Bereich entfernen</string>
+    <string name="clip_no_room">Hier ist schon eine Zeitlupe.</string>
+    <string name="clip_factor">%1$d×</string>
+    <string name="clip_time">%1$s / %2$s</string>
+    <string name="clip_edit_hint">„+ Zeitlupe“ setzt einen Bereich an die weiße Linie. Seine Ränder lassen sich ziehen.</string>
+    <string name="clip_no_original">Zu diesem Clip gibt es kein Original. Er lässt sich ansehen, aber nicht bearbeiten.</string>
+    <string name="clip_discard_title">Änderungen verwerfen?</string>
+    <string name="clip_discard">Verwerfen</string>
+    <string name="clip_keep_editing">Weiter bearbeiten</string>
+    <string name="pref_gallery_title">Clips ansehen mit</string>
+    <string name="pref_originals_title">Originale für den Zeitlupen-Editor</string>
+
     <!-- Schnellmenü (Tipp auf die Chips oben) -->
     <string name="quick_title">Aufnahme</string>
     <string name="quick_fps">Bildrate</string>

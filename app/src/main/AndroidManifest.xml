@@ -30,6 +30,15 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
         <activity
+            android:name=".ui.GalleryActivity"
+            android:exported="false"
+            android:theme="@style/Theme.PrecorderOne.Settings" />
+        <!-- Turns with the phone without starting over: a clip in landscape fills the screen. -->
+        <activity
+            android:name=".ui.ClipActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:exported="false" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="portrait">
