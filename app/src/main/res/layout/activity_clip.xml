@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@android:color/black"
@@ -65,23 +66,31 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <com.precorderone.ui.AspectFitSurfaceView
-            android:id="@+id/video"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:layout_gravity="center" />
-
-        <TextView
-            android:id="@+id/speedBadge"
-            style="@style/Widget.PrecorderOne.Chip"
+        <!-- As large as the picture, so what lies on it keeps to the picture's corners and not to the black around it. -->
+        <FrameLayout
+            android:id="@+id/pictureFrame"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="top|end"
-            android:layout_margin="12dp"
-            android:drawablePadding="6dp"
-            android:visibility="gone"
-            app:drawableStartCompat="@drawable/ic_status_dot"
-            app:drawableTint="@color/brand_red" />
+            android:layout_gravity="center">
+
+            <com.precorderone.ui.AspectFitSurfaceView
+                android:id="@+id/video"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/speedBadge"
+                style="@style/Widget.PrecorderOne.Chip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|right"
+                android:layout_margin="8dp"
+                android:drawablePadding="6dp"
+                android:visibility="gone"
+                app:drawableStartCompat="@drawable/ic_status_dot"
+                app:drawableTint="@color/brand_red"
+                tools:ignore="RtlHardcoded" />
+        </FrameLayout>
 
         <ImageView
             android:id="@+id/playIcon"

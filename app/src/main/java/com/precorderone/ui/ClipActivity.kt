@@ -8,9 +8,11 @@ import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -20,8 +22,10 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.precorderone.R
 import com.precorderone.camera.ClipItem
 import com.precorderone.camera.ClipLibrary
+import com.precorderone.camera.ClipOverlay
 import com.precorderone.camera.ClipRenderer
 import com.precorderone.camera.ClipStore
+import com.precorderone.camera.Corner
 import com.precorderone.camera.SlowRegion
 import com.precorderone.camera.SpeedLabel
 import com.precorderone.camera.SpeedPlan
@@ -146,7 +150,20 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     override fun onResume() {
         super.onResume()
+        placeSpeedBadge()
         binding.root.postOnAnimation(ticker)
+    }
+
+    /** The note of a slow-motion region lies on the picture, in the corner the saved clip shows its label in. */
+    private fun placeSpeedBadge() {
+        val repository = SettingsRepository(this)
+        val timecode = if (repository.burnTimecode()) repository.timecodeCorner() else null
+        val side = if (ClipOverlay(timecode, null).speedCorner == Corner.TOP_LEFT) Gravity.LEFT else Gravity.RIGHT
+        val params = binding.speedBadge.layoutParams as FrameLayout.LayoutParams
+        if (params.gravity != (Gravity.TOP or side)) {
+            params.gravity = Gravity.TOP or side
+            binding.speedBadge.layoutParams = params
+        }
     }
 
     override fun onPause() {
