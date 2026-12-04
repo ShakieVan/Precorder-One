@@ -76,6 +76,51 @@ class SpeedPlanTest {
     }
 
     @Test
+    fun cutClipStartsAtItsCutAndKeepsItsRegionsInPlace() {
+        // Recording of 5 s, slow motion from 1 s to 2 s; the finished clip shows 1.5 s to 4 s.
+        val plan = SpeedPlan(listOf(SlowRegion(1 * second, 2 * second, 4.0)), 5 * second, 1_500_000L, 4 * second)
+        assertEquals(1_500_000L, plan.startUs)
+        assertEquals(4 * second, plan.endUs)
+        // What lies before the cut is shown at the first picture's time, what lies behind at the last one's.
+        assertEquals(0L, plan.playbackUs(0L))
+        assertEquals(0L, plan.playbackUs(1_500_000L))
+        // Half a second of slow motion is left: two seconds.
+        assertEquals(2 * second, plan.playbackUs(2 * second))
+        assertEquals(4 * second, plan.playbackUs(4 * second))
+        assertEquals(4 * second, plan.playbackUs(5 * second))
+        assertEquals(4 * second, plan.playbackDurationUs)
+        assertEquals(4 * second, plan.untilUs)
+        assertEquals(
+            listOf(SlowRegion(1_500_000L, 2 * second, 4.0), SlowRegion(2 * second, 4 * second, 1.0)),
+            plan.stretches()
+        )
+    }
+
+    @Test
+    fun clipWithoutCutRunsToItsEnd() {
+        val plan = SpeedPlan(listOf(SlowRegion(1 * second, 2 * second, 2.0)), 5 * second, 0L, 0L)
+        assertEquals(0L, plan.startUs)
+        assertEquals(5 * second, plan.endUs)
+        assertEquals(Long.MAX_VALUE, plan.untilUs)
+        // A last picture a little past the stated length still gets a later time than the one before it.
+        assertEquals(6 * second + 20_000L, plan.playbackUs(5 * second + 20_000L))
+        assertEquals(
+            listOf(SlowRegion(0L, second, 1.0), SlowRegion(second, 2 * second, 2.0), SlowRegion(2 * second, 5 * second, 1.0)),
+            plan.stretches()
+        )
+        // An end at or past the last picture is no cut either.
+        assertEquals(Long.MAX_VALUE, SpeedPlan(emptyList(), 5 * second, 0L, 5 * second).untilUs)
+    }
+
+    @Test
+    fun cutsKeepAMinimumLengthAndStayInTheRecording() {
+        assertEquals(0L, ClipCut.start(-second, 5 * second))
+        assertEquals(5 * second - SpeedPlan.MIN_CLIP_US, ClipCut.start(9 * second, 5 * second))
+        assertEquals(5 * second, ClipCut.end(9 * second, second, 5 * second))
+        assertEquals(second + SpeedPlan.MIN_CLIP_US, ClipCut.end(0L, second, 5 * second))
+    }
+
+    @Test
     fun stepsOnOfferLeaveEnoughRealPictures() {
         assertEquals(listOf(2, 4, 8, 16), SpeedPlan.factorsFor(240))
         assertEquals(listOf(2, 4, 8), SpeedPlan.factorsFor(120))

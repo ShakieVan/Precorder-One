@@ -28,10 +28,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The app's own gallery: the saved clips, newest first. A tap opens a clip in [ClipActivity], where it plays and,
- * as long as its original is kept, gets its slow-motion regions.
+ * The app's own gallery: the saved clips, newest first, an original right behind its finished clip. Originals stand
+ * out by their badge and frame; one whose finished clip is missing or older than its edit says so. A tap opens a clip
+ * in [ClipActivity]: a finished clip plays there, an original is edited.
  *
- * The clips stay where they always were, so the phone's gallery shows them as well; the button in the bar opens it.
+ * All of them are ordinary videos in one folder, so the phone's gallery shows them as well; the button in the bar
+ * opens it.
  */
 class GalleryActivity : AppCompatActivity() {
     private lateinit var binding: ActivityGalleryBinding
@@ -86,7 +88,17 @@ class GalleryActivity : AppCompatActivity() {
 
         fun bind(clip: ClipItem) {
             loading?.cancel()
-            item.editableBadge.visibility = if (clip.original != null) View.VISIBLE else View.GONE
+            val original = if (clip.isOriginal) View.VISIBLE else View.GONE
+            item.originalFrame.visibility = original
+            item.originalBadge.visibility = original
+            val note = when {
+                !clip.isOriginal -> 0
+                ClipLibrary.resultOf(clips, clip) == null -> R.string.clip_result_missing
+                clip.notes?.resultIsCurrent != true -> R.string.clip_result_stale
+                else -> 0
+            }
+            item.resultNote.visibility = if (note != 0) View.VISIBLE else View.GONE
+            if (note != 0) item.resultNote.setText(note)
             item.duration.text = if (clip.durationMs > 0) formatDuration(clip.durationMs) else ""
             item.root.setOnClickListener {
                 startActivity(Intent(this@GalleryActivity, ClipActivity::class.java).setData(clip.uri))

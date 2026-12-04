@@ -13,16 +13,43 @@
         android:importantForAccessibility="no"
         android:scaleType="centerCrop" />
 
-    <ImageView
-        android:id="@+id/editableBadge"
-        android:layout_width="22dp"
-        android:layout_height="22dp"
-        android:layout_gravity="top|end"
-        android:layout_margin="4dp"
-        android:background="@drawable/bg_icon_button"
-        android:contentDescription="@string/clip_editable"
-        android:padding="4dp"
-        android:src="@drawable/ic_edit" />
+    <!-- An original stands out: a frame in the colour of its badge. -->
+    <View
+        android:id="@+id/originalFrame"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_original_frame"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/originalBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_margin="6dp"
+        android:background="@drawable/bg_original_badge"
+        android:fontFamily="sans-serif-medium"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="1dp"
+        android:text="@string/clip_original"
+        android:textColor="@android:color/black"
+        android:textSize="11sp"
+        android:visibility="gone" />
+
+    <!-- What is to be said about the finished clip of an original: it is missing, or older than the edit. -->
+    <TextView
+        android:id="@+id/resultNote"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="6dp"
+        android:layout_marginEnd="36dp"
+        android:layout_marginBottom="5dp"
+        android:shadowColor="@android:color/black"
+        android:shadowRadius="4"
+        android:textColor="@color/buffer_amber"
+        android:textSize="10sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/duration"

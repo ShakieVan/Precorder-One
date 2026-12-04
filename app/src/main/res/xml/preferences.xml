@@ -55,6 +55,16 @@
             app:summary="@string/pref_audio_summary"
             app:title="@string/pref_audio_title" />
 
+        <ListPreference
+            app:defaultValue="pitch"
+            app:dependency="record_audio"
+            app:entries="@array/slow_sound_entries"
+            app:entryValues="@array/slow_sound_values"
+            app:iconSpaceReserved="false"
+            app:key="slow_sound"
+            app:title="@string/pref_slow_sound_title"
+            app:useSimpleSummaryProvider="true" />
+
         <SwitchPreferenceCompat
             app:defaultValue="true"
             app:iconSpaceReserved="false"
@@ -124,14 +134,12 @@
             app:title="@string/pref_gallery_title"
             app:useSimpleSummaryProvider="true" />
 
-        <ListPreference
-            app:defaultValue="4"
-            app:entries="@array/originals_entries"
-            app:entryValues="@array/originals_values"
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
             app:iconSpaceReserved="false"
-            app:key="originals_limit_gb"
-            app:title="@string/pref_originals_title"
-            app:useSimpleSummaryProvider="true" />
+            app:key="keep_original"
+            app:summary="@string/pref_keep_original_summary"
+            app:title="@string/pref_keep_original_title" />
     </PreferenceCategory>
 
     <PreferenceCategory

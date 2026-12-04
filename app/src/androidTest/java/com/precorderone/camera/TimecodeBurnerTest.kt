@@ -39,7 +39,7 @@ class TimecodeBurnerTest {
         var lastProgress = 0f
         write(uri) { fd ->
             TimecodeBurner.burn(
-                source, fd, orientationHint = 0, timeScale = 2.0, frameRate = 15, bitRate = 3_000_000,
+                ClipSource.of(source), fd, orientationHint = 0, timeScale = 2.0, frameRate = 15, bitRate = 3_000_000,
                 overlay = ClipOverlay(Corner.BOTTOM_LEFT, null)
             ) { lastProgress = it }
         }
@@ -79,7 +79,7 @@ class TimecodeBurnerTest {
         val uri = newClip("timecode_portrait")
         write(uri) { fd ->
             TimecodeBurner.burn(
-                source, fd, orientationHint = 90, timeScale = 1.0, frameRate = 30, bitRate = 3_000_000,
+                ClipSource.of(source), fd, orientationHint = 90, timeScale = 1.0, frameRate = 30, bitRate = 3_000_000,
                 overlay = ClipOverlay(Corner.of(null), null)
             )
         }
@@ -107,7 +107,7 @@ class TimecodeBurnerTest {
         val uri = newClip("timecode_slowmo_label")
         write(uri) { fd ->
             TimecodeBurner.burn(
-                source, fd, orientationHint = 0, timeScale = 2.0, frameRate = 15, bitRate = 3_000_000,
+                ClipSource.of(source), fd, orientationHint = 0, timeScale = 2.0, frameRate = 15, bitRate = 3_000_000,
                 overlay = ClipOverlay(Corner.TOP_RIGHT, "Zeitlupe 2×")
             )
         }
@@ -149,7 +149,7 @@ class TimecodeBurnerTest {
         val uri = newClip("timecode_timelapse_label")
         write(uri) { fd ->
             TimecodeBurner.burn(
-                source, fd, orientationHint = 0, timeScale = 0.5, frameRate = 60, bitRate = 3_000_000,
+                ClipSource.of(source), fd, orientationHint = 0, timeScale = 0.5, frameRate = 60, bitRate = 3_000_000,
                 overlay = ClipOverlay(null, "Zeitraffer 2×")
             )
         }
@@ -177,8 +177,8 @@ class TimecodeBurnerTest {
         val uri = newClip("timecode_sound")
         write(uri) { fd ->
             TimecodeBurner.burn(
-                source, fd, orientationHint = 0, timeScale = 1.0, frameRate = 30, bitRate = 3_000_000,
-                overlay = ClipOverlay(Corner.TOP_LEFT, null)
+                ClipSource.of(source), fd, orientationHint = 0, timeScale = 1.0, frameRate = 30, bitRate = 3_000_000,
+                overlay = ClipOverlay(Corner.TOP_LEFT, null), sound = ClipSource.of(source)
             )
         }
         val before = audioSamples(Uri.fromFile(source))
@@ -203,7 +203,7 @@ class TimecodeBurnerTest {
         val plan = SpeedPlan(listOf(SlowRegion(500_000L, 1_000_000L, 4.0)), 2_000_000L)
         write(uri) { fd ->
             TimecodeBurner.burn(
-                source, fd, orientationHint = 0,
+                ClipSource.of(source), fd, orientationHint = 0,
                 plan = BurnPlan.regions(plan, Corner.TOP_LEFT, minFrameGapUs = 1_000_000L / 30) { "Zeitlupe 4×" },
                 frameRate = 30, bitRate = 3_000_000
             )
@@ -243,7 +243,7 @@ class TimecodeBurnerTest {
     fun plainCopyKeepsFramesTurnAndSlowMotion() {
         val source = sourceClip(fps = 30, frameCount = 45)
         val uri = newClip("timecode_fallback")
-        write(uri) { fd -> ClipMuxer.copy(source, fd, orientationHint = 90, timeScale = 4.0) }
+        write(uri) { fd -> ClipMuxer.copy(ClipSource.of(source), fd, orientationHint = 90, timeScale = 4.0) }
         val original = decode(Uri.fromFile(source))
         val copied = decode(uri)
         source.delete()

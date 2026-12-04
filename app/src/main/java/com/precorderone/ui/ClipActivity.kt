@@ -8,24 +8,23 @@ import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
-import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
 import com.precorderone.R
 import com.precorderone.camera.ClipItem
 import com.precorderone.camera.ClipLibrary
-import com.precorderone.camera.ClipOverlay
+import com.precorderone.camera.ClipNotes
 import com.precorderone.camera.ClipRenderer
+import com.precorderone.camera.ClipSource
 import com.precorderone.camera.ClipStore
-import com.precorderone.camera.Corner
 import com.precorderone.camera.SlowRegion
 import com.precorderone.camera.SpeedLabel
 import com.precorderone.camera.SpeedPlan
@@ -36,28 +35,43 @@ import com.precorderone.databinding.ActivityClipBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.text.DateFormat
 import java.text.DecimalFormatSymbols
 import java.util.Date
 
 /**
- * Plays one saved clip and, while its original is kept, lets the user set where it runs in slow motion.
+ * Shows one saved clip. A finished clip only plays. An original is edited here: where it runs in slow motion and
+ * where it is cut at its ends.
  *
- * With an original the player shows the original, not the finished clip: it slows down inside the regions on the
- * timeline, so what is seen is what "Speichern" then burns into the finished clip, together with the label and the
- * timecode. A clip without original only plays.
+ * The original itself never changes. "Speichern" writes the edit into its notes, "Ergebnis speichern" also makes the
+ * finished clip from it, with the timecode, the note of the slow motion and the sound as the app's settings say
+ * (reachable from here through the button in the bar). The player shows the original and slows down inside the
+ * regions on the timeline; what will be burnt in lies on the picture, so what is seen is what the finished clip shows.
  */
 class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.Listener {
     private lateinit var binding: ActivityClipBinding
+    private lateinit var repository: SettingsRepository
     private lateinit var clipUri: Uri
     private var clipName: String? = null
-    private var original: File? = null
-    private var recordFps = 30
+
+    /** The notes as the opened original holds them; null for a clip that is no original. */
+    private var saved: ClipNotes? = null
+
+    /** For a finished clip: its original, once it is found. */
+    private var originalOfResult: ClipItem? = null
+
+    /** For an original: whether the finished clip its notes name is still there. */
+    private var resultExists = true
+    private var hasSound = false
     private var factors: List<Int> = emptyList()
 
     private var regions: List<SlowRegion> = emptyList()
-    private var savedRegions: List<SlowRegion> = emptyList()
+    private var cutStartUs = 0L
+
+    /** Where the finished clip ends in the recording; the length of the recording while the end is not cut. */
+    private var cutEndUs = 0L
+    private var plan = SpeedPlan(emptyList(), 0L)
+    private var showLabel = true
     private var durationUs = 0L
     private var rendering = false
 
@@ -67,6 +81,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
     private var resumePlaying = true
     private var positionMs = 0
     private var appliedSpeed = 0f
+    private var appliedVolume = -1f
     private var touching = false
     private var playingBeforeTouch = false
     private var seekRunning = false
@@ -86,13 +101,20 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             if (rendering) return
             MaterialAlertDialogBuilder(this@ClipActivity)
                 .setTitle(R.string.clip_discard_title)
-                .setPositiveButton(R.string.clip_discard) { _, _ -> finish() }
-                .setNegativeButton(R.string.clip_keep_editing, null)
+                .setPositiveButton(R.string.clip_save) { _, _ -> if (saveEdit()) finish() }
+                .setNegativeButton(R.string.clip_discard) { _, _ -> finish() }
+                .setNeutralButton(R.string.clip_keep_editing, null)
                 .show()
         }
     }
 
-    private val isDirty: Boolean get() = regions != savedRegions
+    private val isEditor: Boolean get() = saved != null
+
+    /** The edit as it stands on the timeline, as notes for the original. */
+    private fun edited(): ClipNotes? =
+        saved?.copy(regions = regions, trimStartUs = cutStartUs, trimEndUs = cutEndUs)?.tidied(durationUs)
+
+    private val isDirty: Boolean get() = saved?.let { edited()?.edit != it.edit } ?: false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,42 +124,64 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             return
         }
         clipUri = uri
+        repository = SettingsRepository(this)
         binding = ActivityClipBinding.inflate(layoutInflater)
         setContentView(binding.root)
         onBackPressedDispatcher.addCallback(this, backGuard)
 
         val name = ClipLibrary.nameOf(this, uri)
         clipName = name
-        original = name?.let { ClipStore.original(this, it) }
-        val meta = name?.let { ClipStore.meta(this, it) }
-        recordFps = meta?.recordFps ?: 30
-        factors = SpeedPlan.factorsFor(recordFps)
+        // The exact length; the player only tells it in milliseconds, and only once it is ready.
+        val described = runCatching { ClipRenderer.describe(ClipSource.of(this, uri)) }.getOrNull()
+        durationUs = described?.durationUs ?: 0L
+        hasSound = described?.hasSound ?: false
+        // Without its length an original cannot be edited: it then only plays.
+        val notes = if (durationUs > 0L) ClipStore.notes(this, uri, name)?.tidied(durationUs) else null
+        saved = notes
+        if (notes != null) {
+            regions = notes.regions
+            cutStartUs = notes.trimStartUs
+            cutEndUs = if (notes.trimEndUs > 0L) notes.trimEndUs else durationUs
+            factors = SpeedPlan.factorsFor(notes.recordFps)
+        }
+        updatePlan()
 
-        val savedAt = name?.let { ClipItem(it, uri, 0L, original).savedAtMs } ?: 0L
+        val savedAt = name?.let { ClipItem(it, uri, 0L, notes).savedAtMs } ?: 0L
         binding.title.text = if (savedAt > 0L) {
             DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(savedAt))
         } else {
             name.orEmpty()
         }
 
-        val editable = original != null
+        val editor = isEditor
+        binding.originalBadge.visibility = if (editor) View.VISIBLE else View.GONE
+        binding.btnOverlay.visibility = if (editor) View.VISIBLE else View.GONE
+        binding.overlayPreview.visibility = if (editor) View.VISIBLE else View.GONE
         binding.timeline.listener = this
-        binding.timeline.editable = editable
-        binding.editRow.visibility = if (editable) View.VISIBLE else View.GONE
-        binding.btnSave.visibility = if (editable) View.VISIBLE else View.GONE
-        binding.hint.setText(if (editable) R.string.clip_edit_hint else R.string.clip_no_original)
-
-        original?.let { file ->
-            // The exact length; the player only tells it in milliseconds, and only once it is ready.
-            durationUs = runCatching { ClipRenderer.describe(file).durationUs }.getOrDefault(0L)
-            regions = SpeedPlan(meta?.regions.orEmpty(), durationUs).regions
-            savedRegions = regions
+        binding.timeline.editable = editor
+        if (!editor) {
+            // Without the lane for the cuts the strip needs less room.
+            binding.timeline.layoutParams = binding.timeline.layoutParams.apply { height = (68 * resources.displayMetrics.density).toInt() }
         }
+        binding.timeline.cutStartUs = cutStartUs
+        binding.timeline.cutEndUs = cutEndUs
+        binding.editRow.visibility = if (editor) View.VISIBLE else View.GONE
+        if (editor) {
+            binding.hintRoom.text = usageHint()
+            binding.hintRoom.visibility = View.INVISIBLE
+        }
+        binding.btnSave.visibility = if (editor) View.VISIBLE else View.GONE
+        binding.btnSaveResult.visibility = if (editor) View.VISIBLE else View.GONE
 
         binding.btnBack.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
+        binding.btnOverlay.setOnClickListener { OverlaySheet(this, repository, hasSound) { applyOverlaySettings() }.show() }
         binding.btnShare.setOnClickListener { share() }
         binding.btnDelete.setOnClickListener { confirmDelete() }
-        binding.btnSave.setOnClickListener { save() }
+        binding.btnSave.setOnClickListener { saveEdit() }
+        binding.btnSaveResult.setOnClickListener { saveResult() }
+        binding.btnEditOriginal.setOnClickListener {
+            originalOfResult?.let { startActivity(Intent(this, ClipActivity::class.java).setData(it.uri)) }
+        }
         binding.btnAddRegion.setOnClickListener { addRegion() }
         binding.btnRemoveRegion.setOnClickListener { removeRegion() }
         binding.videoFrame.setOnClickListener { if (playing) pause() else play() }
@@ -150,19 +194,35 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     override fun onResume() {
         super.onResume()
-        placeSpeedBadge()
+        applyOverlaySettings()
+        lookForPartner()
         binding.root.postOnAnimation(ticker)
     }
 
-    /** The note of a slow-motion region lies on the picture, in the corner the saved clip shows its label in. */
-    private fun placeSpeedBadge() {
-        val repository = SettingsRepository(this)
-        val timecode = if (repository.burnTimecode()) repository.timecodeCorner() else null
-        val side = if (ClipOverlay(timecode, null).speedCorner == Corner.TOP_LEFT) Gravity.LEFT else Gravity.RIGHT
-        val params = binding.speedBadge.layoutParams as FrameLayout.LayoutParams
-        if (params.gravity != (Gravity.TOP or side)) {
-            params.gravity = Gravity.TOP or side
-            binding.speedBadge.layoutParams = params
+    /** What the finished clip gets burnt in, as the settings say right now. */
+    private fun applyOverlaySettings() {
+        binding.overlayPreview.timecode = if (repository.burnTimecode()) repository.timecodeCorner() else null
+        showLabel = repository.showSpeedLabel()
+    }
+
+    /**
+     * An original and its finished clip are two files in one folder: for an original, whether its finished clip is
+     * still there; for a finished clip, the original it can be edited at.
+     */
+    private fun lookForPartner() {
+        val name = clipName ?: return
+        val notes = saved
+        lifecycleScope.launch {
+            val folder = repository.load().outputFolderUri
+            val clips = withContext(Dispatchers.IO) { ClipLibrary.list(applicationContext, folder) }
+            val item = ClipItem(name, clipUri, 0L, notes)
+            if (notes != null) {
+                resultExists = ClipLibrary.resultOf(clips, item) != null
+            } else {
+                originalOfResult = ClipLibrary.originalOf(clips, item)
+                binding.btnEditOriginal.visibility = if (originalOfResult != null) View.VISIBLE else View.GONE
+            }
+            updateEditState()
         }
     }
 
@@ -182,8 +242,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         player = mediaPlayer
         prepared = false
         runCatching {
-            val file = original
-            if (file != null) mediaPlayer.setDataSource(file.absolutePath) else mediaPlayer.setDataSource(this, clipUri)
+            mediaPlayer.setDataSource(this, clipUri)
             mediaPlayer.setDisplay(holder)
             mediaPlayer.isLooping = true
             mediaPlayer.setOnVideoSizeChangedListener { _, width, height ->
@@ -197,6 +256,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
                 prepared = true
                 if (durationUs <= 0L) durationUs = it.duration * 1000L
                 binding.timeline.durationUs = durationUs
+                if (positionMs <= 0 && cutStartUs > 0L) positionMs = (cutStartUs / 1000L).toInt()
                 if (positionMs > 0) seekTo(positionMs)
                 if (resumePlaying && !rendering) play() else showPlayIcon()
             }
@@ -231,8 +291,9 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         runCatching { mediaPlayer.start() }
         playing = true
         resumePlaying = false
-        // The speed is set anew on the next tick.
+        // Speed and volume are set anew on the next tick.
         appliedSpeed = 0f
+        appliedVolume = -1f
         showPlayIcon()
     }
 
@@ -260,28 +321,39 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         runCatching { mediaPlayer.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST) }.onFailure { seekRunning = false }
     }
 
-    /** Every picture of the display: where the player is, and how fast it has to run there. */
+    /** Every picture of the display: where the player is, how fast it has to run there and what lies on the picture. */
     private fun tick() {
         val mediaPlayer = player ?: return
         if (!prepared) return
         val clipUs = if (touching) binding.timeline.playheadUs else runCatching { mediaPlayer.currentPosition * 1000L }.getOrDefault(0L)
         if (!touching) binding.timeline.playheadUs = clipUs
-        val region = regions.firstOrNull { clipUs >= it.startUs && clipUs < it.endUs }
         binding.timeText.text = getString(R.string.clip_time, Timecode.text(clipUs), Timecode.text(durationUs))
-        if (region != null) {
-            binding.speedBadge.text = slowMotionLabel(region.factor)
-            binding.speedBadge.visibility = View.VISIBLE
-        } else {
-            binding.speedBadge.visibility = View.GONE
+        if (!isEditor) return
+
+        val region = regions.firstOrNull { clipUs >= it.startUs && clipUs < it.endUs }
+        binding.overlayPreview.timecodeUs = (clipUs - cutStartUs).coerceAtLeast(0L)
+        binding.overlayPreview.label = if (region != null && showLabel) slowMotionLabel(region.factor) else null
+        binding.overlayPreview.dotVisible = SpeedLabel.dotVisible(plan.playbackUs(clipUs))
+        if (!playing) return
+
+        // The finished clip only shows what lies between the cuts, so that is what plays, round and round.
+        if (!touching && !seekRunning && (clipUs >= cutEndUs || clipUs < cutStartUs - CUT_SLACK_US)) {
+            seekTo((cutStartUs / 1000L).toInt())
+            return
         }
-        if (playing) {
-            // Only while it plays: a speed given to a paused player would start it.
-            val speed = if (region != null) (1.0 / region.factor).toFloat() else 1f
-            if (speed != appliedSpeed) {
-                runCatching { mediaPlayer.playbackParams = PlaybackParams().setSpeed(speed) }
-                    .onFailure { Log.w(TAG, "Speed $speed not accepted", it) }
-                appliedSpeed = speed
-            }
+        // Only while it plays: a speed given to a paused player would start it.
+        val speed = if (region != null) (1.0 / region.factor).toFloat() else 1f
+        if (speed != appliedSpeed) {
+            runCatching { mediaPlayer.playbackParams = PlaybackParams().setSpeed(speed) }
+                .onFailure { Log.w(TAG, "Speed $speed not accepted", it) }
+            appliedSpeed = speed
+        }
+        // The player would slow the sound down in its own, rough way. That is not how the finished clip sounds, so
+        // the preview is silent there.
+        val volume = if (region != null) 0f else 1f
+        if (volume != appliedVolume) {
+            runCatching { mediaPlayer.setVolume(volume, volume) }
+            appliedVolume = volume
         }
     }
 
@@ -305,10 +377,22 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     override fun onRegionsChanged(regions: List<SlowRegion>) {
         this.regions = regions
+        updatePlan()
         updateEditState()
     }
 
     override fun onRegionSelected(index: Int) = showRegions(index)
+
+    override fun onCutChanged(startUs: Long, endUs: Long) {
+        cutStartUs = startUs
+        cutEndUs = endUs
+        updatePlan()
+        updateEditState()
+    }
+
+    private fun updatePlan() {
+        plan = SpeedPlan(regions, durationUs, cutStartUs, cutEndUs)
+    }
 
     private fun loadTimelinePictures() {
         lifecycleScope.launch {
@@ -316,8 +400,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
                 runCatching {
                     val retriever = MediaMetadataRetriever()
                     try {
-                        val file = original
-                        if (file != null) retriever.setDataSource(file.absolutePath) else retriever.setDataSource(this@ClipActivity, clipUri)
+                        retriever.setDataSource(this@ClipActivity, clipUri)
                         val lengthUs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.times(1000L) ?: 0L
                         (0 until TIMELINE_PICTURES).mapNotNull { index ->
                             val atUs = lengthUs * (2 * index + 1) / (2 * TIMELINE_PICTURES)
@@ -365,13 +448,33 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             }
         }
         appliedSpeed = 0f
+        updatePlan()
         updateEditState()
     }
 
+    /** The buttons and the line below the timeline, in line with what is saved and what is not. */
     private fun updateEditState() {
-        binding.btnSave.isEnabled = isDirty && !rendering
-        backGuard.isEnabled = isDirty || rendering
+        val notes = saved
+        if (notes == null) {
+            binding.hint.setText(if (originalOfResult != null) R.string.clip_result_hint else R.string.clip_no_original)
+            backGuard.isEnabled = rendering
+            return
+        }
+        val dirty = isDirty
+        binding.btnSave.isEnabled = dirty && !rendering
+        binding.btnSaveResult.isEnabled = !rendering
+        backGuard.isEnabled = dirty || rendering
+        binding.hint.text = when {
+            dirty -> getString(R.string.clip_state_dirty)
+            !resultExists -> getString(R.string.clip_state_no_result)
+            !notes.resultIsCurrent -> getString(R.string.clip_state_stale)
+            else -> usageHint()
+        }
     }
+
+    /** How the editor is used: the longest of the notes below the timeline. */
+    private fun usageHint(): String =
+        if (hasSound) getString(R.string.clip_edit_hint) + " " + getString(R.string.clip_edit_hint_sound) else getString(R.string.clip_edit_hint)
 
     private fun addRegion() {
         val atUs = binding.timeline.playheadUs
@@ -396,27 +499,51 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     // --- Save, share, delete ---
 
-    private fun save() {
+    /** "Speichern": the edit goes into the notes of the original, and nothing else happens. */
+    private fun saveEdit(): Boolean {
+        val name = clipName ?: return false
+        val wanted = edited() ?: return false
+        if (rendering) return false
+        val done = ClipStore.saveNotes(this, clipUri, name, wanted)
+        if (done) saved = wanted
+        // That it is saved, the line below the timeline says.
+        if (!done) Toast.makeText(this, R.string.clip_edit_save_failed, Toast.LENGTH_SHORT).show()
+        updateEditState()
+        return done
+    }
+
+    /** "Ergebnis speichern": the finished clip is made from the edit as it stands, which is saved along. */
+    private fun saveResult() {
         val name = clipName ?: return
-        val file = original ?: return
+        val wanted = edited() ?: return
         if (rendering) return
-        val wanted = regions
-        val repository = SettingsRepository(this)
         val overlay = ClipRenderer.Overlay(
             timecode = if (repository.burnTimecode()) repository.timecodeCorner() else null,
             labelOf = if (repository.showSpeedLabel()) ::slowMotionLabel else null
         )
+        val sound = repository.slowSound()
+        val folder = repository.load().outputFolderUri
         pause()
         setRendering(true, 0)
         lifecycleScope.launch {
-            val done = withContext(Dispatchers.IO) {
-                ClipRenderer.render(applicationContext, name, clipUri, file, recordFps, wanted, overlay) { progress ->
+            val result = withContext(Dispatchers.IO) {
+                ClipRenderer.render(applicationContext, clipUri, name, wanted, folder, overlay, sound) { progress ->
                     runOnUiThread { setRendering(true, (progress * 100).toInt()) }
                 }
             }
-            if (done) savedRegions = wanted
+            if (result != null) {
+                saved = result.notes
+                resultExists = true
+            }
             setRendering(false, 0)
-            Toast.makeText(this@ClipActivity, if (done) R.string.saved_success else R.string.saved_failed, Toast.LENGTH_SHORT).show()
+            if (result == null) {
+                Toast.makeText(this@ClipActivity, R.string.saved_failed, Toast.LENGTH_SHORT).show()
+            } else {
+                Snackbar.make(binding.root, R.string.clip_result_saved, Snackbar.LENGTH_LONG)
+                    .setAnchorView(binding.saveRow)
+                    .setAction(R.string.saved_open) { startActivity(Intent(this@ClipActivity, ClipActivity::class.java).setData(result.uri)) }
+                    .show()
+            }
         }
     }
 
@@ -426,8 +553,10 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         binding.renderPanel.visibility = if (active) View.VISIBLE else View.GONE
         binding.renderText.text = getString(R.string.clip_rendering, percent.coerceIn(0, 100))
         binding.renderProgress.setProgressCompat(percent.coerceIn(0, 100), true)
-        listOf(binding.btnShare, binding.btnDelete, binding.btnAddRegion, binding.btnRemoveRegion, binding.factorGroup, binding.timeline)
-            .forEach { it.isEnabled = !active }
+        listOf(
+            binding.btnOverlay, binding.btnShare, binding.btnDelete, binding.btnAddRegion, binding.btnRemoveRegion,
+            binding.factorGroup, binding.timeline
+        ).forEach { it.isEnabled = !active }
         if (active) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         showPlayIcon()
         updateEditState()
@@ -441,13 +570,19 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         runCatching { startActivity(Intent.createChooser(send, getString(R.string.clip_share))) }
     }
 
+    /** Only the opened file is deleted: an original and its finished clip are two videos. */
     private fun confirmDelete() {
         val name = clipName ?: return
+        val message = when {
+            isEditor -> R.string.clip_delete_original_message
+            originalOfResult != null -> R.string.clip_delete_result_message
+            else -> R.string.clip_delete_message
+        }
         MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.clip_delete_title)
-            .setMessage(R.string.clip_delete_message)
+            .setTitle(if (isEditor) R.string.clip_delete_original_title else R.string.clip_delete_title)
+            .setMessage(message)
             .setPositiveButton(R.string.clip_delete) { _, _ ->
-                if (ClipLibrary.delete(this, ClipItem(name, clipUri, 0L, original))) {
+                if (ClipLibrary.delete(this, ClipItem(name, clipUri, 0L, saved))) {
                     finish()
                 } else {
                     Toast.makeText(this, R.string.clip_delete_failed, Toast.LENGTH_LONG).show()
@@ -461,5 +596,8 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         const val TAG = "ClipActivity"
         const val TIMELINE_PICTURES = 8
         const val PICTURE_PX = 160
+
+        /** The player may land a little before the cut it was sent to. */
+        const val CUT_SLACK_US = 150_000L
     }
 }

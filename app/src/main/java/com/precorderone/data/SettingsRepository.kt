@@ -3,6 +3,7 @@ package com.precorderone.data
 import android.content.Context
 import androidx.camera.core.CameraSelector
 import androidx.preference.PreferenceManager
+import com.precorderone.audio.SlowSound
 import com.precorderone.camera.Corner
 
 class SettingsRepository(context: Context) {
@@ -43,15 +44,21 @@ class SettingsRepository(context: Context) {
     /** "Zeitlupe 8×" / "Zeitraffer 2×" in clips that do not play at the speed they were recorded at. */
     fun showSpeedLabel(): Boolean = prefs.getBoolean(KEY_SPEED_LABEL, true)
 
+    fun setShowSpeedLabel(enabled: Boolean) = prefs.edit().putBoolean(KEY_SPEED_LABEL, enabled).apply()
+
+    /** How sound is slowed down with the pictures: at its pitch, or lower as a tape played slowly. */
+    fun slowSound(): SlowSound = SlowSound.of(prefs.getString(KEY_SLOW_SOUND, null))
+
+    fun setSlowSound(mode: SlowSound) = prefs.edit().putString(KEY_SLOW_SOUND, mode.key).apply()
+
     /** Thumbnail and "Ansehen" open the app's own gallery with the editor; false: the phone's gallery, as before. */
     fun useOwnGallery(): Boolean = prefs.getString(KEY_GALLERY_APP, "own") != "system"
 
     /**
-     * How much room the originals of saved clips may take; 0 keeps none. Without its original a clip cannot be
+     * Whether a clip is saved with its original beside it ("…_Original.mp4"). Without its original a clip cannot be
      * edited later.
      */
-    fun originalsLimitBytes(): Long =
-        (prefs.getString(KEY_ORIGINALS_LIMIT_GB, "4")?.toLongOrNull()?.coerceIn(0L, 64L) ?: 4L) shl 30
+    fun keepOriginal(): Boolean = prefs.getBoolean(KEY_KEEP_ORIGINAL, true)
 
     fun save(settings: PrecorderSettings) {
         prefs.edit()
@@ -86,6 +93,7 @@ class SettingsRepository(context: Context) {
         const val KEY_TIMECODE_CORNER = "timecode_corner"
         const val KEY_SPEED_LABEL = "speed_label"
         const val KEY_GALLERY_APP = "gallery_app"
-        const val KEY_ORIGINALS_LIMIT_GB = "originals_limit_gb"
+        const val KEY_KEEP_ORIGINAL = "keep_original"
+        const val KEY_SLOW_SOUND = "slow_sound"
     }
 }

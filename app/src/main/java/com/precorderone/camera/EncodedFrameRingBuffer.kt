@@ -112,6 +112,21 @@ class EncodedFrameRingBuffer internal constructor(
         return Lease(frames).also { lease = it }
     }
 
+    /** The time of the newest frame; Long.MIN_VALUE while there is none. */
+    @Synchronized
+    fun newestUs(): Long = if (count == 0) Long.MIN_VALUE else timestamps[(head + count - 1) % offsets.size]
+
+    /**
+     * A lease in place of [current] that also holds what has been written since [current] was taken. Where nothing
+     * more can be read, [current] stays as it is and is returned.
+     */
+    @Synchronized
+    fun renew(current: Lease): Lease {
+        if (closed || lease !== current || count == 0) return current
+        lease = null
+        return beginRead() ?: current.also { lease = it }
+    }
+
     /** Frees the memory as soon as no export reads from it anymore. */
     @Synchronized
     fun close() {

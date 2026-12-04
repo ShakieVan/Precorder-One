@@ -12,6 +12,6 @@ data class PrecorderSettings(
     val aspectRatio: String = "16:9",
     /** Seconds recorded after the trigger before the clip is saved. */
     val postRollSeconds: Int = 0,
-    /** Microphone into its own ring buffer; muxed only into real-time clips. */
+    /** Microphone into its own ring buffer; in slow motion the sound is slowed down with the pictures. */
     val recordAudio: Boolean = false
 )

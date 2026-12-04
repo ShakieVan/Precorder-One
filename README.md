@@ -6,6 +6,8 @@ Android app for continuous ring-buffer recording in RAM.
 - Trigger by button or optionally volume-down.
 - On trigger, the latest 5 to 60 s of the ring buffer are saved as MP4, optionally with the running time and a
   slow-motion/time-lapse label burnt in.
+- Beside each clip its original is kept; in the app's own gallery the slow motion can be set anew region by region,
+  the clip cut, and the finished clip made again. Sound is slowed down with the pictures.
 - Config for camera, FPS, torch, and storage location.
 
 ## Current status
@@ -47,7 +49,7 @@ Keep the keystore and `key.properties` backed up. Without the same key, installe
 ## Timecode and speed label (export only)
 
 - The timecode (`MM:SS:mmm`, recording time since the clip's first frame) is burnt in when a clip is saved, never
-  while recording: `PrecorderEngine.exportWithOverlay` writes the leased frames as a real-time copy into the cache,
+  while recording: `PrecorderEngine.exportFromCopy` writes the leased frames as a real-time copy (the original),
   releases the ring, and `TimecodeBurner` re-encodes that copy (decoder -> OpenGL -> encoder). Recording goes on
   without a hole meanwhile.
 - What is burnt in is a `ClipOverlay`: the timecode in a corner of the user's choice (top left unless changed) and,
@@ -63,9 +65,29 @@ Keep the keystore and `key.properties` backed up. Without the same key, installe
 - Video timestamps from the encoder surface are CLOCK_MONOTONIC on every tested device, whatever the sensor reports;
   sound has to use the same clock (`PrecorderEngine.startAudio`).
 
+## Originals, editor and sound (export only)
+
+- With "Original mitspeichern" (on by default) a save writes two ordinary videos into the same folder:
+  `precorder_<millis>.mp4`, the finished clip (slow motion from start to end, overlay burnt in), and
+  `precorder_<millis>_Original.mp4`, every picture at the speed it was recorded at, with its sound and nothing burnt
+  in. A time lapse is saved without an original.
+- An original is marked by a `uuid` box at the end of its file (`OriginalTag`) that carries its `ClipNotes` as JSON:
+  record fps, slow-motion regions, cuts, the name of the clip made from it and the edit that clip shows. Other apps
+  skip the box. Where a folder does not let the app write into the file, the notes go into the app's own files.
+- The editor (`ClipActivity` on an original) changes nothing but these notes ("Speichern"). "Ergebnis speichern"
+  lets `ClipRenderer` make the finished clip anew in place of the old one. Nothing is ever cut out of an original.
+- Sound in slow motion: `SlowSoundTrack` unpacks the original's AAC, `audio.SlowSoundRenderer` stretches it (pitch
+  kept: a phase vocoder in three ranges of pitches that lets bangs pass sharp and in place; or played slower and
+  lower, like a tape) and packs it again. That takes about as long as burning the overlay in, so it runs on a thread
+  of its own beside `TimecodeBurner`, and `ClipMuxer.copy` puts the two together.
+- The AAC encoder and decoder together deliver sound late by their run-up (`SoundCodec.delaySamples`, measured on the
+  phone, 2048 samples on a Galaxy S21). It is taken out wherever sound is written: a slow motion would multiply it.
+
 ## Tests
 
-- `gradlew testDebugUnitTest`: ring buffer, timecode and overlay layout, on the PC.
+- `gradlew testDebugUnitTest`: ring buffer, timecode and overlay layout, speed plans, the mark of an original and the
+  sound stretcher (pitch, place and sharpness of bangs, noise that must not repeat itself), on the PC.
 - `gradlew connectedDebugAndroidTest` (set `ANDROID_SERIAL` to pick one phone): real codecs, the timecode burner, the
-  settings screens and `LiveCaptureTest`, which records and saves clips with the real camera. The tests ask for the
+  settings screens, the editor, sound that has to stay with the pictures (`SlowSoundTrackTest`) and `LiveCaptureTest`,
+  which records and saves clips with the real camera. The tests ask for the
   activities to be shown above the lock screen themselves, so a locked test phone is enough.

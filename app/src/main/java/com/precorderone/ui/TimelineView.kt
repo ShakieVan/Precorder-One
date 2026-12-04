@@ -14,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.content.ContextCompat
 import com.precorderone.R
+import com.precorderone.camera.ClipCut
 import com.precorderone.camera.SlowRegion
 import com.precorderone.camera.SpeedLabel
 import com.precorderone.camera.SpeedRegions
@@ -25,6 +26,10 @@ import kotlin.math.abs
  *
  * A finger on the strip moves the player. With [editable] set, a touch on a region selects it, and the two handles
  * of the selected region can be dragged; the player then shows the picture under the handle.
+ *
+ * With [editable] set there is a lane above the strip with the two ends of the finished clip: what lies outside of
+ * them is cut away, and darkened on the strip. They have a lane of their own because a region may reach to the very
+ * end of the clip, where its handle would lie on top of the cut.
  */
 class TimelineView @JvmOverloads constructor(
     context: Context,
@@ -39,10 +44,33 @@ class TimelineView @JvmOverloads constructor(
         fun onTouchEnd()
         fun onRegionsChanged(regions: List<SlowRegion>)
         fun onRegionSelected(index: Int)
+
+        /** The ends of the finished clip were moved; [endUs] is the length of the clip while its end is not cut. */
+        fun onCutChanged(startUs: Long, endUs: Long)
     }
 
     var listener: Listener? = null
     var editable = false
+        set(value) {
+            field = value
+            layoutTrack()
+            invalidate()
+        }
+
+    /** Where the finished clip starts and ends in the recording; an end of 0 is the end of the recording. */
+    var cutStartUs = 0L
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    var cutEndUs = 0L
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    private val cutEnd: Long get() = if (cutEndUs <= cutStartUs || cutEndUs > durationUs) durationUs else cutEndUs
 
     var durationUs = 0L
         set(value) {
@@ -79,11 +107,13 @@ class TimelineView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private val inset = 20 * density
+    private val laneHeight = 32 * density
     private val trackTop = 8 * density
     private val trackBottomGap = 8 * density
     private val corner = 8 * density
     private val handleWidth = 6 * density
     private val grabSlop = 22 * density
+    private val cutHandleWidth = 14 * density
     private val decimalSeparator = DecimalFormatSymbols.getInstance().decimalSeparator
 
     private val track = RectF()
@@ -93,6 +123,20 @@ class TimelineView @JvmOverloads constructor(
     private val picturePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val emptyPaint = Paint().apply { color = ContextCompat.getColor(context, R.color.surface_container) }
     private val dimPaint = Paint().apply { color = 0x40000000 }
+    private val cutAwayPaint = Paint().apply { color = 0xB0000000.toInt() }
+    private val lanePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x55FFFFFF
+        strokeWidth = 2 * density
+    }
+    private val keptPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        strokeWidth = 4 * density
+    }
+    private val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF30343A.toInt()
+        strokeWidth = 2 * density
+        strokeCap = Paint.Cap.ROUND
+    }
     private val regionPaint = Paint().apply { color = ContextCompat.getColor(context, R.color.buffer_amber) }
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ContextCompat.getColor(context, R.color.buffer_amber) }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -109,7 +153,7 @@ class TimelineView @JvmOverloads constructor(
         setShadowLayer(3 * density, 0f, 0f, Color.BLACK)
     }
 
-    private enum class Drag { NONE, SEEK, START, END }
+    private enum class Drag { NONE, SEEK, START, END, CUT_START, CUT_END }
 
     private var drag = Drag.NONE
 
@@ -119,8 +163,12 @@ class TimelineView @JvmOverloads constructor(
     private fun timeAt(x: Float): Long =
         if (track.width() <= 0f) 0L else (durationUs * ((x - track.left) / track.width()).coerceIn(0f, 1f)).toLong()
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        track.set(inset, trackTop, w - inset, h - trackBottomGap)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutTrack()
+
+    private fun layoutTrack() {
+        if (width == 0 || height == 0) return
+        val lane = if (editable) laneHeight else 0f
+        track.set(inset, lane + trackTop, width - inset, height - trackBottomGap)
         clip.reset()
         clip.addRoundRect(track, corner, corner, Path.Direction.CW)
     }
@@ -140,7 +188,12 @@ class TimelineView @JvmOverloads constructor(
                 canvas.drawText(label, (left + right) / 2f, track.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint)
             }
         }
+        if (editable && durationUs > 0L) {
+            canvas.drawRect(track.left, track.top, xOf(cutStartUs), track.bottom, cutAwayPaint)
+            canvas.drawRect(xOf(cutEnd), track.top, track.right, track.bottom, cutAwayPaint)
+        }
         canvas.restore()
+        if (editable && durationUs > 0L) drawCutLane(canvas)
 
         regions.forEachIndexed { index, region ->
             val left = xOf(region.startUs)
@@ -155,7 +208,26 @@ class TimelineView @JvmOverloads constructor(
         }
 
         val x = xOf(playheadUs)
-        canvas.drawLine(x, 0f, x, height.toFloat(), playheadPaint)
+        canvas.drawLine(x, track.top - trackTop / 2f, x, height.toFloat(), playheadPaint)
+    }
+
+    /** The lane above the strip: a line as long as the recording, the kept part bright, a grip at each of its ends. */
+    private fun drawCutLane(canvas: Canvas) {
+        val y = laneHeight / 2f
+        val start = xOf(cutStartUs)
+        val end = xOf(cutEnd)
+        canvas.drawLine(track.left, y, track.right, y, lanePaint)
+        canvas.drawLine(start, y, end, y, keptPaint)
+        // The grips stand outside of what is kept, like brackets around it, and point down at the strip.
+        drawCutHandle(canvas, start, start - cutHandleWidth)
+        drawCutHandle(canvas, end, end)
+    }
+
+    private fun drawCutHandle(canvas: Canvas, edge: Float, left: Float) {
+        canvas.drawRect(edge - density, laneHeight / 2f, edge + density, track.bottom, handlePaint)
+        target.set(left, 3 * density, left + cutHandleWidth, laneHeight - density)
+        canvas.drawRoundRect(target, 4 * density, 4 * density, handlePaint)
+        canvas.drawLine(target.centerX(), target.top + 8 * density, target.centerX(), target.bottom - 8 * density, gripPaint)
     }
 
     private fun drawPictures(canvas: Canvas) {
@@ -190,7 +262,7 @@ class TimelineView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                drag = dragFor(event.x)
+                drag = dragFor(event.x, event.y)
                 listener?.onTouchStart()
                 moveTo(event.x)
             }
@@ -206,8 +278,18 @@ class TimelineView @JvmOverloads constructor(
     }
 
     /** A handle of the selected region if the finger is on one, otherwise the player; a touched region gets selected. */
-    private fun dragFor(x: Float): Drag {
+    private fun dragFor(x: Float, y: Float): Drag {
         if (!editable) return Drag.SEEK
+        if (y < laneHeight + trackTop / 2f) {
+            // In the lane only the ends of the clip can be grabbed, each by its grip, which stands outside of it.
+            val toStart = abs(x - (xOf(cutStartUs) - cutHandleWidth / 2f))
+            val toEnd = abs(x - (xOf(cutEnd) + cutHandleWidth / 2f))
+            return when {
+                toStart <= grabSlop && toStart <= toEnd -> Drag.CUT_START
+                toEnd <= grabSlop -> Drag.CUT_END
+                else -> Drag.SEEK
+            }
+        }
         regions.getOrNull(selected)?.let { region ->
             val toStart = abs(x - xOf(region.startUs))
             val toEnd = abs(x - xOf(region.endUs))
@@ -225,7 +307,14 @@ class TimelineView @JvmOverloads constructor(
     }
 
     private fun moveTo(x: Float) {
-        val time = timeAt(x)
+        // A grip of the cut lane stands beside the edge it moves; the edge keeps that distance to the finger.
+        val time = timeAt(
+            when (drag) {
+                Drag.CUT_START -> x + cutHandleWidth / 2f
+                Drag.CUT_END -> x - cutHandleWidth / 2f
+                else -> x
+            }
+        )
         when (drag) {
             Drag.SEEK -> {
                 playheadUs = time
@@ -241,6 +330,18 @@ class TimelineView @JvmOverloads constructor(
                 listener?.onRegionsChanged(changed)
                 // The picture under the handle: that is where the slow motion will start or end.
                 val edge = changed[selected].let { if (drag == Drag.START) it.startUs else it.endUs }
+                playheadUs = edge
+                listener?.onSeek(edge)
+            }
+            Drag.CUT_START, Drag.CUT_END -> {
+                if (drag == Drag.CUT_START) {
+                    cutStartUs = ClipCut.start(time, cutEnd)
+                } else {
+                    cutEndUs = ClipCut.end(time, cutStartUs, durationUs)
+                }
+                listener?.onCutChanged(cutStartUs, cutEnd)
+                // The picture under the grip: the first or the last one of the finished clip.
+                val edge = if (drag == Drag.CUT_START) cutStartUs else cutEnd
                 playheadUs = edge
                 listener?.onSeek(edge)
             }

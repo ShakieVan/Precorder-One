@@ -17,7 +17,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.precorderone.camera.ClipLibrary
 import com.precorderone.camera.ClipRenderer
-import com.precorderone.camera.ClipStore
+import com.precorderone.camera.ClipSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -33,7 +33,8 @@ import org.junit.runner.RunWith
  *
  * Settings come from instrumentation arguments, e.g. -Pandroid.testInstrumentationRunnerArguments.loop=60:
  * loop (seconds), fps, playback, timecode (true/false), corner (top_left, top_right, bottom_left, bottom_right),
- * label (true/false: "Zeitlupe 8×"), lens (back/front), audio (true/false), keep (true/false).
+ * label (true/false: "Zeitlupe 8×"), lens (back/front), audio (true/false), sound (pitch/natural: how the sound is
+ * slowed down), original (true/false: save the original too), keep (true/false).
  * With keep=true the clips stay in DCIM/Precorder-One to look at them; otherwise the test removes them.
  * Timings go to logcat (tag LiveCaptureTest).
  */
@@ -49,6 +50,7 @@ class LiveCaptureTest {
         val durationUs: Long,
         val longestGapUs: Long,
         val hasSound: Boolean,
+        val soundUs: Long,
         val width: Int,
         val height: Int
     )
@@ -64,6 +66,8 @@ class LiveCaptureTest {
         val label = arguments.getString("label")?.toBoolean() ?: true
         val lens = arguments.getString("lens") ?: "back"
         val audio = arguments.getString("audio")?.toBoolean() ?: false
+        val sound = arguments.getString("sound") ?: "pitch"
+        val withOriginal = arguments.getString("original")?.toBoolean() ?: true
         val keep = arguments.getString("keep")?.toBoolean() ?: false
 
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
@@ -79,6 +83,8 @@ class LiveCaptureTest {
             .putBoolean("burn_timecode", timecode)
             .putString("timecode_corner", corner)
             .putBoolean("speed_label", label)
+            .putString("slow_sound", sound)
+            .putBoolean("keep_original", withOriginal)
             .commit()
 
         val saved = mutableListOf<Clip>()
@@ -104,22 +110,36 @@ class LiveCaptureTest {
                     val seconds = first.durationUs / 1_000_000.0 / stretch
                     assertTrue("clip covers $seconds s", seconds > loop * 0.8 && seconds < loop + 2)
                     assertTrue("only ${first.frames} frames", first.frames >= loop * 10)
-                    assertEquals("sound track", audio && recordFps == playback, first.hasSound)
+                    // Sound also in slow motion, slowed down with the pictures; only a time lapse has none.
+                    assertEquals("sound track", audio && recordFps >= playback, first.hasSound)
+                    if (first.hasSound) {
+                        assertEquals("length of the sound", first.durationUs / 1_000_000.0, first.soundUs / 1_000_000.0, 0.3)
+                    }
                     // No setting records less than 720p on a phone of today; 256x144 once slipped through at 60 fps.
                     assertTrue("picture only ${first.width}x${first.height}", minOf(first.width, first.height) >= 720)
 
-                    // Beside the finished clip its original is kept for the editor: every picture at the speed it
-                    // was recorded at, and in its notes the slow motion the clip was saved with.
+                    // Beside the finished clip lies its original, an ordinary video in the same folder: every picture
+                    // at the speed it was recorded at, and in its notes the slow motion the clip was saved with.
                     val name = ClipLibrary.nameOf(context, first.uri)!!
-                    val original = ClipStore.original(context, name)
-                    assertNotNull("original of $name not kept", original)
-                    val originalSeconds = ClipRenderer.describe(original!!).durationUs / 1_000_000.0
-                    assertTrue("original covers $originalSeconds s", originalSeconds > loop * 0.8 && originalSeconds < loop + 2)
-                    val meta = ClipStore.meta(context, name)
-                    assertNotNull("notes of $name missing", meta)
-                    assertEquals(recordFps, meta!!.recordFps)
-                    assertEquals(if (recordFps > playback) listOf(stretch) else emptyList<Double>(), meta.regions.map { it.factor })
-                    Log.i(TAG, "ORIGINAL $name: ${original.length() / 1024} KiB, $originalSeconds s, regions ${meta.regions}")
+                    val clips = ClipLibrary.list(context, null)
+                    val original = ClipLibrary.originalOf(clips, clips.first { it.name == name })
+                    // A time lapse has none: the editor could not make it again.
+                    if (withOriginal && recordFps >= playback) {
+                        assertNotNull("original of $name not saved", original)
+                        assertEquals(ClipLibrary.originalName(name), original!!.name)
+                        val described = ClipRenderer.describe(ClipSource.of(context, original.uri))
+                        val originalSeconds = described.durationUs / 1_000_000.0
+                        assertTrue("original covers $originalSeconds s", originalSeconds > loop * 0.8 && originalSeconds < loop + 2)
+                        assertEquals("sound of the original", audio && recordFps >= playback, described.hasSound)
+                        val notes = original.notes!!
+                        assertEquals(recordFps, notes.recordFps)
+                        assertEquals(if (recordFps > playback) listOf(stretch) else emptyList<Double>(), notes.regions.map { it.factor })
+                        assertEquals(name, notes.result)
+                        assertTrue("finished clip does not count as current", notes.resultIsCurrent)
+                        Log.i(TAG, "ORIGINAL ${original.name}: $originalSeconds s, sound ${described.hasSound}, regions ${notes.regions}")
+                    } else {
+                        assertEquals("an original was saved", null, original)
+                    }
 
                     // The buffer must not have started over while the first clip was saved ...
                     assertEquals(ready, status(scenario))
@@ -134,10 +154,11 @@ class LiveCaptureTest {
             }
         } finally {
             if (!keep) {
+                val clips = ClipLibrary.list(context, null)
                 saved.forEach { clip ->
-                    val name = ClipLibrary.nameOf(context, clip.uri)
+                    val item = clips.firstOrNull { it.uri == clip.uri }
+                    item?.let { ClipLibrary.originalOf(clips, it) }?.let { ClipLibrary.delete(context, it) }
                     context.contentResolver.delete(clip.uri, null, null)
-                    if (name != null) ClipStore.delete(context, name)
                 }
             }
         }
@@ -211,9 +232,11 @@ class LiveCaptureTest {
             lastUs = extractor.sampleTime
             extractor.advance()
         }
+        val audio = mimes.indexOfFirst { it.startsWith("audio/") }
+        val soundUs = if (audio >= 0) extractor.getTrackFormat(audio).getLong(MediaFormat.KEY_DURATION) else 0L
         extractor.release()
         return Clip(
-            uri, frames, lastUs, longestGapUs, mimes.any { it.startsWith("audio/") },
+            uri, frames, lastUs, longestGapUs, audio >= 0, soundUs,
             videoFormat.getInteger(MediaFormat.KEY_WIDTH), videoFormat.getInteger(MediaFormat.KEY_HEIGHT)
         )
     }

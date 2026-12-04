@@ -16,32 +16,72 @@ data class SlowRegion(val startUs: Long, val endUs: Long, val factor: Double) {
  * tested on the PC.
  *
  * Regions are kept in order, inside 0..[durationUs] and apart from each other; what does not fit is cut or dropped.
+ *
+ * The finished clip may be cut at both ends: it shows the recording from [startUs] until [endUs] only. The regions
+ * stay where they are in the recording, so moving a cut never moves a slow motion.
  */
-class SpeedPlan(regions: List<SlowRegion>, val durationUs: Long) {
+class SpeedPlan(regions: List<SlowRegion>, val durationUs: Long, trimStartUs: Long = 0L, trimEndUs: Long = Long.MAX_VALUE) {
     val regions: List<SlowRegion> = tidy(regions, durationUs)
+
+    /** Where the finished clip starts in the recording. */
+    val startUs: Long = trimStartUs.coerceIn(0L, max(0L, durationUs))
+
+    /** Not cut at its end: an end that is not behind the start, or not before the last picture, means "to the end". */
+    private val openEnd = trimEndUs <= startUs || trimEndUs >= durationUs
+
+    /** Where the finished clip ends in the recording. */
+    val endUs: Long = if (openEnd) max(startUs, durationUs) else trimEndUs
 
     /** The region that holds [clipUs] of recording time, or null where the clip plays at its own speed. */
     fun regionAt(clipUs: Long): SlowRegion? = regions.firstOrNull { clipUs >= it.startUs && clipUs < it.endUs }
 
     fun indexAt(clipUs: Long): Int = regions.indexOfFirst { clipUs >= it.startUs && clipUs < it.endUs }
 
-    /** When the picture recorded at [clipUs] is shown in the finished clip. */
+    /** When the picture recorded at [clipUs] is shown in the finished clip, which starts with the one at [startUs]. */
     fun playbackUs(clipUs: Long): Long {
-        val time = clipUs.coerceAtLeast(0L)
+        // A clip that is not cut at its end may run a little past the length its file states.
+        val time = if (openEnd) max(clipUs, startUs) else clipUs.coerceIn(startUs, endUs)
         var extra = 0.0
         for (region in regions) {
             if (time <= region.startUs) break
-            extra += (min(time, region.endUs) - region.startUs) * (region.factor - 1.0)
+            val from = max(region.startUs, startUs)
+            val until = min(time, region.endUs)
+            if (until > from) extra += (until - from) * (region.factor - 1.0)
         }
-        return time + extra.toLong()
+        return time - startUs + extra.toLong()
     }
 
     /** How long the finished clip plays. */
-    val playbackDurationUs: Long get() = playbackUs(durationUs)
+    val playbackDurationUs: Long get() = playbackUs(endUs)
+
+    /** Pictures from this recording time on are no longer part of the finished clip. */
+    val untilUs: Long get() = if (openEnd) Long.MAX_VALUE else endUs
+
+    /**
+     * The finished clip as stretches of one speed each, in order and without gaps from [startUs] to [endUs]:
+     * recording time from, recording time until, factor (1.0 where it plays as recorded).
+     */
+    fun stretches(): List<SlowRegion> {
+        val result = ArrayList<SlowRegion>()
+        var at = startUs
+        for (region in regions) {
+            val from = max(region.startUs, startUs)
+            val until = min(region.endUs, endUs)
+            if (until <= from) continue
+            if (from > at) result += SlowRegion(at, from, 1.0)
+            result += SlowRegion(from, until, region.factor)
+            at = until
+        }
+        if (endUs > at) result += SlowRegion(at, endUs, 1.0)
+        return result
+    }
 
     companion object {
         /** Shorter regions are hard to grab on the timeline and hardly visible in the clip. */
         const val MIN_REGION_US = 100_000L
+
+        /** A clip cut shorter than this is no clip any more. */
+        const val MIN_CLIP_US = 300_000L
 
         /** Slow-motion steps on offer. */
         private val FACTORS = listOf(2, 4, 8, 16, 32)
@@ -112,6 +152,16 @@ object SpeedRegions {
 
     private fun List<SlowRegion>.replaced(index: Int, region: SlowRegion): List<SlowRegion> =
         mapIndexed { i, old -> if (i == index) region else old }
+}
+
+/** The two ends of the finished clip in its recording, as the editor moves them. */
+object ClipCut {
+    /** The start moved to [wantedUs]: inside the recording and not closer to the end at [endUs] than allowed. */
+    fun start(wantedUs: Long, endUs: Long): Long = wantedUs.coerceIn(0L, max(0L, endUs - SpeedPlan.MIN_CLIP_US))
+
+    /** The end moved to [wantedUs], within the same limits. */
+    fun end(wantedUs: Long, startUs: Long, durationUs: Long): Long =
+        wantedUs.coerceIn(min(startUs + SpeedPlan.MIN_CLIP_US, durationUs), durationUs)
 }
 
 /**

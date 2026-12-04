@@ -2,7 +2,6 @@ package com.precorderone.camera
 
 import android.Manifest
 import android.app.ActivityManager
-import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.content.Context
 import android.graphics.ImageFormat
@@ -11,12 +10,12 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -38,13 +37,13 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.LifecycleOwner
+import com.precorderone.audio.SlowSound
 import com.precorderone.data.PrecorderSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileDescriptor
@@ -478,12 +477,13 @@ class PrecorderEngine(private val context: Context) {
     }
 
     /**
-     * Microphone ring beside the video, only when sound can end up in the clip: enabled, permitted and real-time
-     * playback (recording fps = playback fps). Uses the clock of the camera's timestamps so both line up.
+     * Microphone ring beside the video, only when sound can end up in the clip: enabled, permitted and no time lapse
+     * (in slow motion the sound is slowed down with the pictures, see [SlowSoundTrack]). Uses the clock of the
+     * camera's timestamps so both line up.
      */
     private fun startAudio(settings: PrecorderSettings, cameraId: String?) {
         stopAudio()
-        if (!settings.recordAudio || settings.targetFps != settings.playbackFps) return
+        if (!settings.recordAudio || settings.targetFps < settings.playbackFps) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
         // The sound needs the clock of the video timestamps. On the surface pipelines that is always CLOCK_MONOTONIC:
         // the camera service converts the timestamps of frames it hands to a video encoder, also when the sensor
@@ -870,17 +870,20 @@ class PrecorderEngine(private val context: Context) {
      * Saves the buffer as MP4. The leases are taken right here on the caller's thread, so pausing right after the
      * call (app sent to background during the post-roll) cannot reset the buffers under the running export.
      *
-     * With an [overlay] the clip is re-encoded with the timecode and the speed label in the picture, which takes a
-     * while: [onProgress] reports 0..1 of that. [onDone] is always called, on a background thread.
+     * With [keepOriginal] two videos are saved: the original ("…_Original.mp4": every picture at the speed it was
+     * recorded at, with its sound and nothing burnt in, marked so the editor knows it, see [ClipStore]) and the
+     * finished clip made from it. Without, only the finished clip.
      *
-     * With [originalsLimitBytes] above 0 the pictures are also kept as recorded ([ClipStore]), so the clip's slow
-     * motion can be changed later; the oldest originals make room once all of them take more than that.
+     * The finished clip plays at the speed set, from start to end, with the [overlay] burnt in and its sound slowed
+     * down as [slowSound] says. Burning in takes a while: [onProgress] reports 0..1 of that. [onDone] is always
+     * called, on a background thread.
      */
     fun exportClip(
         settings: PrecorderSettings,
         deviceSurfaceRotation: Int,
         overlay: ClipOverlay,
-        originalsLimitBytes: Long = 0L,
+        keepOriginal: Boolean = false,
+        slowSound: SlowSound = SlowSound.PITCH_KEPT,
         onProgress: (Float) -> Unit = {},
         onDone: (ExportResult) -> Unit
     ) {
@@ -894,7 +897,8 @@ class PrecorderEngine(private val context: Context) {
             onDone(ExportResult(null))
             return
         }
-        val audio = audioRecorder?.let { recorder ->
+        val soundRing = audioRecorder?.ring
+        var audio = audioRecorder?.let { recorder ->
             val audioFormat = recorder.outputFormat
             val audioLease = recorder.ring?.beginRead()
             if (audioFormat != null && audioLease != null) {
@@ -905,7 +909,9 @@ class PrecorderEngine(private val context: Context) {
             }
         }
         val orientationHint = computeOrientationHint(settings, deviceSurfaceRotation)
-        val clip = ClipTarget("precorder_${System.currentTimeMillis()}.mp4", settings, orientationHint, originalsLimitBytes)
+        // A time lapse has no original: the editor slows down and cuts, it could not make the time lapse again.
+        val original = keepOriginal && timeScale(settings) >= 1.0
+        val clip = ClipTarget("precorder_${System.currentTimeMillis()}.mp4", settings, orientationHint, original, slowSound)
         val releaseLeases = {
             lease.close()
             audio?.lease?.close()
@@ -913,17 +919,13 @@ class PrecorderEngine(private val context: Context) {
         }
         ioScope.launch {
             val result = try {
-                if (!overlay.isEmpty) {
-                    exportWithOverlay(lease, format, clip, audio, bitRate, overlay, releaseLeases, onProgress)
+                val sound = audio?.let { caughtUp(it, soundRing, lease.frames.last().presentationTimeUs) }.also { audio = it }
+                // An original, an overlay and sound that has to be slowed down all need the pictures as a file first.
+                val slowedSound = sound != null && timeScale(settings) > 1.0
+                if (original || !overlay.isEmpty || slowedSound) {
+                    exportFromCopy(lease, format, clip, sound, bitRate, overlay, releaseLeases, onProgress)
                 } else {
-                    val uri = exportFrames(lease, format, clip, audio)
-                    if (uri != null && clip.keepsOriginal) {
-                        ClipMuxer.framesToExport(lease)?.let { frames ->
-                            runCatching { keepOriginal(writeRealTimeCopy(lease, frames, format, audio, orientationHint), clip, frames) }
-                                .onFailure { Log.w(TAG, "Original not kept", it) }
-                        }
-                    }
-                    ExportResult(uri)
+                    ExportResult(exportFrames(lease, format, clip, sound))
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Export failed", e)
@@ -935,14 +937,34 @@ class PrecorderEngine(private val context: Context) {
         }
     }
 
+    /**
+     * The sound up to the last picture. Sound takes longer from the microphone into its buffer than pictures take
+     * from the camera into theirs, so at the moment of saving the last pictures have none yet, and slowed down that
+     * would be a second of silence at the end. Waits for it, a quarter of a second at most, and takes the lease
+     * again with what has come since.
+     */
+    private suspend fun caughtUp(audio: ClipMuxer.AudioInput, ring: EncodedFrameRingBuffer?, lastPictureUs: Long): ClipMuxer.AudioInput {
+        ring ?: return audio
+        // What is heard with a picture leaves the encoder its run-up later.
+        val wantedUs = lastPictureUs + SoundCodec.delayUs
+        if (audio.lease.frames.last().presentationTimeUs >= wantedUs) return audio
+        val deadline = SystemClock.elapsedRealtime() + SOUND_CATCH_UP_MS
+        while (ring.newestUs() < wantedUs && SystemClock.elapsedRealtime() < deadline) delay(10)
+        return ClipMuxer.AudioInput(ring.renew(audio.lease), audio.format)
+    }
+
     // Slow-motion factor as set (120 -> 30 fps = 4x); real time stays real time even when the camera delivers fewer
     // frames than its target.
     private fun timeScale(settings: PrecorderSettings) = settings.targetFps.toDouble() / settings.playbackFps.coerceAtLeast(1)
 
-    /** The clip that is being saved: its file name, how it is turned and whether its original is kept. */
-    private class ClipTarget(val name: String, val settings: PrecorderSettings, val orientationHint: Int, val originalsLimitBytes: Long) {
-        val keepsOriginal: Boolean get() = originalsLimitBytes > 0L
-    }
+    /** The clip that is being saved: its file name, how it is turned, whether its original is saved and how it sounds. */
+    private class ClipTarget(
+        val name: String,
+        val settings: PrecorderSettings,
+        val orientationHint: Int,
+        val keepOriginal: Boolean,
+        val slowSound: SlowSound
+    )
 
     /** Writes the leased frames straight into the clip, as they are. */
     private fun exportFrames(
@@ -958,26 +980,13 @@ class PrecorderEngine(private val context: Context) {
     }
 
     /**
-     * Makes the real-time copy [copy] the original of [clip]. Its notes start with the slow motion the clip was
-     * saved with, as one region from start to end, so the editor opens with what the finished clip shows.
+     * Saves the clip by way of a real-time copy of the frames. Burning an overlay in and slowing sound down take far
+     * longer than the ring may be held, so the frames first go into a file as they are, which is quick: the original
+     * among the saved clips, or a file to work from that is cleared away afterwards. That frees the ring
+     * ([releaseLeases]) and recording goes on without a hole while the finished clip is made from the copy. If
+     * burning fails the clip is still saved, without the overlay.
      */
-    private fun keepOriginal(copy: File, clip: ClipTarget, frames: List<EncodedFrameRingBuffer.Frame>) {
-        val factor = timeScale(clip.settings)
-        // Past the last picture; the editor cuts the region to the clip's real length.
-        val endUs = frames.last().presentationTimeUs - frames.first().presentationTimeUs + 1_000_000L
-        val regions = if (factor > 1.0) listOf(SlowRegion(0L, endUs, factor)) else emptyList()
-        if (ClipStore.adopt(context, copy, clip.name, ClipMeta(clip.settings.targetFps, regions))) {
-            ClipStore.purge(context, clip.originalsLimitBytes)
-        }
-    }
-
-    /**
-     * Saves the clip with [overlay] burnt in. Re-encoding takes far longer than the ring may be held, so the frames
-     * first go into a real-time copy in the cache as they are, which is quick. That frees the ring ([releaseLeases])
-     * and recording goes on without a hole while [TimecodeBurner] works from the copy. If burning fails the clip is
-     * still saved, without the overlay.
-     */
-    private fun exportWithOverlay(
+    private fun exportFromCopy(
         lease: EncodedFrameRingBuffer.Lease,
         format: MediaFormat,
         clip: ClipTarget,
@@ -989,48 +998,125 @@ class PrecorderEngine(private val context: Context) {
     ): ExportResult {
         val settings = clip.settings
         val orientationHint = clip.orientationHint
+        val timeScale = timeScale(settings)
         val frames = ClipMuxer.framesToExport(lease) ?: return ExportResult(null)
-        val copy = runCatching { writeRealTimeCopy(lease, frames, format, audio, orientationHint) }
-            .onFailure { Log.w(TAG, "No room for the copy to burn the overlay into", it) }
-            .getOrNull()
-            ?: return ExportResult(exportFrames(lease, format, clip, audio), overlayMissing = true)
-        // The frames themselves go back to the ring; their times are all the notes of the original need.
-        val frameTimes = listOf(frames.first(), frames.last())
-        releaseLeases()
-        var saved = false
+        val frameCount = frames.size
+        var copy: File? = null
+        var pictures: File? = null
+        var pending: SlowSoundTrack.Pending? = null
         try {
-            val timeScale = timeScale(settings)
-            // Bits per picture as recorded plus a reserve, so that encoding a second time costs no visible quality.
-            val bitRate = (liveBitRate.toLong() * settings.playbackFps / settings.targetFps.coerceAtLeast(1) * 13 / 10)
-                .coerceIn(MIN_BIT_RATE.toLong(), MAX_BIT_RATE.toLong()).toInt()
-            val startMs = SystemClock.elapsedRealtime()
-            val burned = writeClip(clip) { fd ->
-                TimecodeBurner.burn(copy, fd, orientationHint, timeScale, settings.playbackFps, bitRate, overlay, onProgress)
+            val source = (if (clip.keepOriginal) saveOriginal(lease, frames, format, audio, clip) else null)
+                ?: runCatching { writeRealTimeCopy(lease, frames, format, audio, orientationHint) }
+                    .onFailure { Log.w(TAG, "No room for the copy the clip is made from", it) }
+                    .getOrNull()?.also { copy = it }?.let { ClipSource.of(it) }
+                ?: return ExportResult(exportFrames(lease, format, clip, audio), overlayMissing = !overlay.isEmpty)
+            releaseLeases()
+
+            // Slowed-down sound takes a while to make. Where an overlay is burnt in as well, both are done at the same
+            // time, the pictures into a file of their own, and are put together at the end, which is quick.
+            val slowedSound = audio != null && timeScale > 1.0
+            val sideBySide = slowedSound && !overlay.isEmpty
+            val progress = SideBySide(onProgress)
+            if (audio != null) {
+                pending = SlowSoundTrack.inBackground {
+                    SlowSoundTrack.forWholeClip(context, source, timeScale, clip.slowSound) { if (sideBySide) progress.first(it) else onProgress(it) }
+                }
             }
-            if (burned != null) {
-                saved = true
-                Log.i(
-                    TAG,
-                    "OVERLAY burnt into ${frames.size} frames in ${SystemClock.elapsedRealtime() - startMs} ms at $bitRate bit/s: " +
-                        "timecode ${overlay.timecode?.key ?: "off"}, label ${overlay.speedLabel ?: "off"}"
-                )
-                return ExportResult(burned)
+            if (!overlay.isEmpty) {
+                // Bits per picture as recorded plus a reserve, so that encoding a second time costs no visible quality.
+                val bitRate = (liveBitRate.toLong() * settings.playbackFps / settings.targetFps.coerceAtLeast(1) * 13 / 10)
+                    .coerceIn(MIN_BIT_RATE.toLong(), MAX_BIT_RATE.toLong()).toInt()
+                val startMs = SystemClock.elapsedRealtime()
+                val burned = if (sideBySide) {
+                    val burnt = ClipStore.newTemp(context).also { pictures = it }
+                    val done = runCatching {
+                        RandomAccessFile(burnt, "rw").use { file ->
+                            TimecodeBurner.burn(source, file.fd, orientationHint, timeScale, settings.playbackFps, bitRate, overlay, null) {
+                                progress.second(it)
+                            }
+                        }
+                    }.onFailure { Log.e(TAG, "Overlay not burnt in", it) }.isSuccess
+                    if (done) {
+                        val sound = pending?.await()
+                        progress.first(1f)
+                        writeClip(clip) { fd -> ClipMuxer.copy(ClipSource.of(burnt), fd, orientationHint, 1.0, sound?.source) }
+                    } else {
+                        null
+                    }
+                } else {
+                    val sound = pending?.await()
+                    writeClip(clip) { fd ->
+                        TimecodeBurner.burn(source, fd, orientationHint, timeScale, settings.playbackFps, bitRate, overlay, sound?.source, onProgress)
+                    }
+                }
+                if (burned != null) {
+                    Log.i(
+                        TAG,
+                        "OVERLAY burnt into $frameCount frames in ${SystemClock.elapsedRealtime() - startMs} ms at $bitRate bit/s: " +
+                            "timecode ${overlay.timecode?.key ?: "off"}, label ${overlay.speedLabel ?: "off"}"
+                    )
+                    return ExportResult(burned)
+                }
             }
-            val plain = writeClip(clip) { fd -> ClipMuxer.copy(copy, fd, orientationHint, timeScale) }
-            saved = plain != null
-            return ExportResult(plain, overlayMissing = true)
+            val sound = pending?.await()
+            val plain = writeClip(clip) { fd -> ClipMuxer.copy(source, fd, orientationHint, timeScale, sound?.source) }
+            return ExportResult(plain, overlayMissing = !overlay.isEmpty)
         } finally {
-            if (saved && clip.keepsOriginal) {
-                runCatching { keepOriginal(copy, clip, frameTimes) }.onFailure { Log.w(TAG, "Original not kept", it) }
-            } else {
-                copy.delete()
-            }
+            pending?.await()?.discard()
+            pictures?.delete()
+            copy?.delete()
         }
     }
 
     /**
-     * The leased frames as a real-time MP4 beside the originals: turned like the clip, without slow motion, which
-     * [TimecodeBurner] adds. It can become the clip's original, see [keepOriginal].
+     * Saves the leased frames as the original of [clip] among the saved clips: every picture at the speed it was
+     * recorded at, turned like the clip, with its sound and nothing burnt in. Its notes start with the slow motion
+     * the finished clip is saved with, as one region from start to end, so the editor opens with what the finished
+     * clip shows. Null if the folder does not take the file; the clip is then saved without an original.
+     */
+    private fun saveOriginal(
+        lease: EncodedFrameRingBuffer.Lease,
+        frames: List<EncodedFrameRingBuffer.Frame>,
+        format: MediaFormat,
+        audio: ClipMuxer.AudioInput?,
+        clip: ClipTarget
+    ): ClipSource? {
+        val wantedName = ClipLibrary.originalName(clip.name)
+        val output = ClipOutput.create(context, clip.settings.outputFolderUri, wantedName) ?: return null
+        return try {
+            ClipMuxer.write(lease, frames, format, output.fileDescriptor, clip.orientationHint, 1.0, audio)
+            // The length as the editor will read it from the file: only then do its notes and these compare equal.
+            val durationUs = runCatching { videoDurationUs(output.fileDescriptor) }
+                .getOrDefault(frames.last().presentationTimeUs - frames.first().presentationTimeUs)
+            val factor = timeScale(clip.settings)
+            val regions = if (factor > 1.0) listOf(SlowRegion(0L, durationUs, factor)) else emptyList()
+            val notes = ClipNotes(clip.settings.targetFps, regions, result = clip.name).tidied(durationUs).let { it.copy(rendered = it.edit) }
+            val marked = ClipStore.mark(output.fileDescriptor, notes)
+            output.complete()
+            if (!marked) ClipStore.saveNotes(context, output.uri, ClipLibrary.nameOf(context, output.uri) ?: wantedName, notes)
+            ClipSource.of(context, output.uri)
+        } catch (e: Exception) {
+            output.abandon()
+            Log.w(TAG, "Original not saved", e)
+            null
+        }
+    }
+
+    private fun videoDurationUs(descriptor: FileDescriptor): Long {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(descriptor)
+            val index = TimecodeBurner.trackIndex(extractor, "video/")
+            check(index >= 0) { "No video track" }
+            return extractor.getTrackFormat(index).getLong(MediaFormat.KEY_DURATION)
+        } finally {
+            extractor.release()
+        }
+    }
+
+    /**
+     * The leased frames as a real-time MP4 in the app's own folder: turned like the clip, without slow motion, which
+     * is added when the finished clip is made from it.
      */
     private fun writeRealTimeCopy(
         lease: EncodedFrameRingBuffer.Lease,
@@ -1051,13 +1137,13 @@ class PrecorderEngine(private val context: Context) {
 
     /** Creates the clip's file and lets [write] fill it; a failed attempt leaves no file behind. */
     private fun writeClip(clip: ClipTarget, write: (FileDescriptor) -> Unit): Uri? {
-        val output = createOutputTarget(clip.settings, clip.name) ?: return null
+        val output = ClipOutput.create(context, clip.settings.outputFolderUri, clip.name) ?: return null
         return runCatching {
-            write(output.fileDescriptor ?: error("No output file descriptor"))
-            output.markCompleted()
+            write(output.fileDescriptor)
+            output.complete()
             output.uri
         }.onFailure {
-            output.cleanupOnFailure()
+            output.abandon()
             Log.e(TAG, "Export failed", it)
         }.getOrNull()
     }
@@ -1222,45 +1308,6 @@ class PrecorderEngine(private val context: Context) {
         }
     }
 
-    private fun createOutputTarget(settings: PrecorderSettings, fileName: String): OutputTarget? {
-        val resolver = context.contentResolver
-
-        val configuredFolder = settings.outputFolderUri
-        if (!configuredFolder.isNullOrBlank()) {
-            try {
-                val folder = DocumentFile.fromTreeUri(context, configuredFolder.toUri())
-                val file = folder?.createFile("video/mp4", fileName)
-                val pfd = file?.let { resolver.openFileDescriptor(it.uri, "w") }
-                if (file != null && pfd != null) {
-                    return OutputTarget(uri = file.uri, fileDescriptor = pfd.fileDescriptor, closeable = pfd, cleanup = { file.delete() })
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Configured folder unavailable, fallback to MediaStore", e)
-            }
-        }
-
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/Precorder-One")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-        val pfd = resolver.openFileDescriptor(uri, "rw") ?: return null
-        return OutputTarget(
-            uri = uri,
-            fileDescriptor = pfd.fileDescriptor,
-            closeable = pfd,
-            finalize = {
-                val publish = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                resolver.update(uri, publish, null, null)
-            },
-            cleanup = {
-                resolver.delete(uri, null, null)
-            }
-        )
-    }
-
     private fun yuv420888ToNv12(image: ImageProxy): ByteArray {
         require(image.format == ImageFormat.YUV_420_888)
         val yPlane = image.planes[0]
@@ -1329,24 +1376,6 @@ class PrecorderEngine(private val context: Context) {
         return (bpp * fps * width * height).toInt().coerceIn(MIN_BIT_RATE, MAX_BIT_RATE)
     }
 
-    private class OutputTarget(
-        val uri: Uri,
-        val fileDescriptor: java.io.FileDescriptor? = null,
-        val closeable: AutoCloseable? = null,
-        val finalize: (() -> Unit)? = null,
-        val cleanup: (() -> Unit)? = null
-    ) {
-        fun markCompleted() {
-            closeable?.close()
-            finalize?.invoke()
-        }
-
-        fun cleanupOnFailure() {
-            runCatching { closeable?.close() }
-            runCatching { cleanup?.invoke() }
-        }
-    }
-
     companion object {
         private const val TAG = "PrecorderEngine"
         private const val MIME_TYPE = "video/avc"
@@ -1354,5 +1383,8 @@ class PrecorderEngine(private val context: Context) {
         private const val MIN_BIT_RATE = 4_000_000
         private const val MAX_BIT_RATE = 80_000_000
         private const val MIN_RING_BUDGET_BYTES = 128L shl 20
+
+        /** Share of the progress that slowing the sound down takes when an overlay is burnt in too. */
+        private const val SOUND_CATCH_UP_MS = 250L
     }
 }

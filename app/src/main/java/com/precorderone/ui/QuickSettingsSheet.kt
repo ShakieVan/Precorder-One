@@ -4,10 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraManager
 import android.view.LayoutInflater
-import android.view.View
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.precorderone.R
 import com.precorderone.camera.Corner
@@ -97,22 +95,8 @@ class QuickSettingsSheet(
         return runCatching { FpsCatalog.supported(manager.getCameraCharacteristics(id)) }.getOrDefault(listOf(settings.targetFps))
     }
 
-    private fun ChipGroup.fill(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-        setOnCheckedStateChangeListener(null)
-        removeAllViews()
-        options.forEach { (value, label) ->
-            val chip = inflater.inflate(R.layout.item_choice_chip, this, false) as Chip
-            chip.id = View.generateViewId()
-            chip.text = label
-            chip.tag = value
-            chip.isChecked = value == selected
-            addView(chip)
-        }
-        setOnCheckedStateChangeListener { group, checkedIds ->
-            val chip = checkedIds.firstOrNull()?.let { group.findViewById<Chip>(it) } ?: return@setOnCheckedStateChangeListener
-            onSelect(chip.tag as String)
-        }
-    }
+    private fun ChipGroup.fill(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) =
+        fillChoices(inflater, options, selected, onSelect)
 
     companion object {
         private val PLAYBACK_FPS = listOf(24, 30, 60)

@@ -400,8 +400,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateProfileChip(settings: PrecorderSettings) {
         val factor = settings.targetFps.toFloat() / settings.playbackFps.coerceAtLeast(1)
-        // Same condition as the engine: sound only in real-time clips and with the microphone permission.
-        val withAudio = settings.recordAudio && settings.targetFps == settings.playbackFps &&
+        // Same condition as the engine: no sound in a time lapse, and none without the microphone permission.
+        val withAudio = settings.recordAudio && settings.targetFps >= settings.playbackFps &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val audioSuffix = if (withAudio) getString(R.string.profile_audio_suffix) else ""
         val profile = if (factor <= 1.01f) {
@@ -550,7 +550,8 @@ class MainActivity : AppCompatActivity() {
             settings,
             currentPhysicalRotation,
             overlay = clipOverlay(settings),
-            originalsLimitBytes = settingsRepository.originalsLimitBytes(),
+            keepOriginal = settingsRepository.keepOriginal(),
+            slowSound = settingsRepository.slowSound(),
             // Burning the overlay in takes a while for long clips: show how far it is.
             onProgress = { progress ->
                 runOnUiThread {

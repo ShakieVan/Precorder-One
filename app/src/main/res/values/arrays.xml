@@ -69,17 +69,13 @@
         <item>system</item>
     </string-array>
 
-    <string-array name="originals_entries">
-        <item>Nicht aufbewahren</item>
-        <item>Bis 1 GB aufbewahren</item>
-        <item>Bis 4 GB aufbewahren</item>
-        <item>Bis 16 GB aufbewahren</item>
+    <string-array name="slow_sound_entries">
+        <item>Tonhöhe halten</item>
+        <item>Natürlich (tiefer)</item>
     </string-array>
-    <string-array name="originals_values">
-        <item>0</item>
-        <item>1</item>
-        <item>4</item>
-        <item>16</item>
+    <string-array name="slow_sound_values">
+        <item>pitch</item>
+        <item>natural</item>
     </string-array>
 
     <string-array name="lens_entries">

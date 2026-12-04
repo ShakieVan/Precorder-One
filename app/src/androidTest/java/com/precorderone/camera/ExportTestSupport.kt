@@ -19,6 +19,7 @@ import kotlin.math.sin
 
 /** Real encoders and ring buffers for the export tests, without camera and microphone. */
 internal object ExportTestSupport {
+    const val SAMPLE_RATE = 48_000
     val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     fun ring(bytes: Int, retentionUs: Long): EncodedFrameRingBuffer {
@@ -30,10 +31,11 @@ internal object ExportTestSupport {
         }
     }
 
-    fun newClip(tag: String): Uri {
+    /** [suffix] goes behind the name, e.g. "_Original". */
+    fun newClip(tag: String, suffix: String = ""): Uri {
         // Public Downloads: the clip outlives the test app, which Gradle uninstalls after the run.
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, "precorder_export_test_${tag}_${System.currentTimeMillis()}.mp4")
+            put(MediaStore.Downloads.DISPLAY_NAME, "precorder_export_test_${tag}_${System.currentTimeMillis()}$suffix.mp4")
             put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
         }
         return context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
@@ -41,9 +43,17 @@ internal object ExportTestSupport {
 
     /**
      * A real-time clip as the engine keeps it before it burns the overlay in: [frameCount] pictures of moving
-     * stripes at [fps], with [toneSeconds] of sound if wanted. See [fillFrame] for what the picture shows.
+     * stripes at [fps], with [toneSeconds] of sound if wanted: a tone of 440 Hz, or what [sound] gives for each
+     * sample (-1..1). See [fillFrame] for what the picture shows.
      */
-    fun sourceClip(fps: Int, frameCount: Int, toneSeconds: Int = 0, width: Int = 640, height: Int = 360): File {
+    fun sourceClip(
+        fps: Int,
+        frameCount: Int,
+        toneSeconds: Int = 0,
+        width: Int = 640,
+        height: Int = 360,
+        sound: (Int) -> Double = { sample -> sin(2 * PI * 440 * sample / SAMPLE_RATE) * 0.37 }
+    ): File {
         val videoRing = ring(8 * 1024 * 1024, retentionUs = 60_000_000L)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
@@ -56,7 +66,7 @@ internal object ExportTestSupport {
             width * height * 3 / 2
         }
         val audioRing = if (toneSeconds > 0) ring(1024 * 1024, retentionUs = 60_000_000L) else null
-        val audioFormat = audioRing?.let { encodeTone(it, toneSeconds) }
+        val audioFormat = audioRing?.let { encodeSound(it, toneSeconds, sound) }
         val file = File(context.cacheDir, "timecode_test_${System.nanoTime()}.mp4")
         val audioLease = audioRing?.beginRead()
         videoRing.beginRead()!!.use { lease ->
@@ -95,8 +105,12 @@ internal object ExportTestSupport {
     }
 
     /** 440 Hz sine as AAC, timestamps from 0 like the video, so the muxer aligns both. */
-    fun encodeTone(ring: EncodedFrameRingBuffer, seconds: Int): MediaFormat {
-        val sampleRate = 48_000
+    fun encodeTone(ring: EncodedFrameRingBuffer, seconds: Int): MediaFormat =
+        encodeSound(ring, seconds) { sample -> sin(2 * PI * 440 * sample / SAMPLE_RATE) * 0.37 }
+
+    /** [seconds] of sound as AAC, each sample (-1..1) as [sound] gives it; timestamps from 0 like the video. */
+    fun encodeSound(ring: EncodedFrameRingBuffer, seconds: Int, sound: (Int) -> Double): MediaFormat {
+        val sampleRate = SAMPLE_RATE
         val samplesPerChunk = 1024
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -108,7 +122,7 @@ internal object ExportTestSupport {
             val input: ByteBuffer = codec.getInputBuffer(inIndex)!!.order(ByteOrder.LITTLE_ENDIAN)
             input.clear()
             repeat(samplesPerChunk) { i ->
-                val sample = sin(2 * PI * 440 * (index * samplesPerChunk + i) / sampleRate) * 12_000
+                val sample = sound(index * samplesPerChunk + i).coerceIn(-1.0, 1.0) * 32_767
                 input.putShort(sample.toInt().toShort())
             }
             samplesPerChunk * 2

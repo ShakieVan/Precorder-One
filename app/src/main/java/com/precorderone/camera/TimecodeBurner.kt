@@ -24,7 +24,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.Surface
-import java.io.File
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -43,13 +42,15 @@ import kotlin.math.roundToInt
  * shown ([playbackUs]) and which label it carries ([labelAt]: index into [labels], -1 for none).
  *
  * With [minFrameGapUs] above 0 pictures that would follow each other faster than that are left out, see [FramePacer].
- * Sound can only be kept ([keepSound]) when the whole clip plays at the speed it was recorded at.
+ * Only the pictures recorded from [fromUs] until [untilUs] go into the new clip, whose timecode counts from the
+ * first of them.
  */
 internal class BurnPlan(
     val timecode: Corner?,
     val labels: List<String>,
-    val keepSound: Boolean,
     val minFrameGapUs: Long = 0L,
+    val fromUs: Long = 0L,
+    val untilUs: Long = Long.MAX_VALUE,
     val playbackUs: (Long) -> Long,
     val labelAt: (Long) -> Int
 ) {
@@ -61,22 +62,22 @@ internal class BurnPlan(
         fun constant(overlay: ClipOverlay, timeScale: Double) = BurnPlan(
             timecode = overlay.timecode,
             labels = listOfNotNull(overlay.speedLabel),
-            keepSound = timeScale == 1.0,
             playbackUs = { clipUs -> (clipUs * timeScale).toLong() },
             labelAt = { if (overlay.speedLabel != null) 0 else -1 }
         )
 
         /**
-         * A clip with slow-motion regions: each region carries the label [labelOf] gives for its factor (null: no
-         * labels at all), everything else plays as recorded and carries none.
+         * A clip with slow-motion regions, cut as [plan] says: each region carries the label [labelOf] gives for its
+         * factor (null: no labels at all), everything else plays as recorded and carries none.
          */
         fun regions(plan: SpeedPlan, timecode: Corner?, minFrameGapUs: Long, labelOf: ((Double) -> String)?): BurnPlan {
             val factors = if (labelOf != null) plan.regions.map { it.factor }.distinct() else emptyList()
             return BurnPlan(
                 timecode = timecode,
                 labels = factors.map { labelOf!!(it) },
-                keepSound = plan.regions.isEmpty(),
                 minFrameGapUs = minFrameGapUs,
+                fromUs = plan.startUs,
+                untilUs = plan.untilUs,
                 playbackUs = plan::playbackUs,
                 labelAt = { clipUs -> plan.regionAt(clipUs)?.let { factors.indexOf(it.factor) } ?: -1 }
             )
@@ -104,34 +105,37 @@ internal object TimecodeBurner {
      *
      * The timecode counts the recording time from the first frame. The clip itself is stretched by [timeScale]
      * (recording fps / playback fps), so in slow motion the timecode runs slower than the playback; the dot of the
-     * speed label blinks in the time of the playback. Sound is copied unchanged, and only at real-time speed.
+     * speed label blinks in the time of the playback. The sound track of [sound] (null: none) is copied as it is: it
+     * has to be in the time of the new clip already, see [SlowSoundTrack].
      * Throws on failure; [output] is then incomplete.
      */
     fun burn(
-        input: File,
+        input: ClipSource,
         output: FileDescriptor,
         orientationHint: Int,
         timeScale: Double,
         frameRate: Int,
         bitRate: Int,
         overlay: ClipOverlay,
+        sound: ClipSource? = null,
         onProgress: (Float) -> Unit = {}
-    ) = burn(input, output, orientationHint, BurnPlan.constant(overlay, timeScale), frameRate, bitRate, onProgress)
+    ) = burn(input, output, orientationHint, BurnPlan.constant(overlay, timeScale), frameRate, bitRate, sound, onProgress)
 
     /**
-     * The same for any [plan]: slow motion in some regions only, each with its own label, and pictures thinned out
-     * where the clip plays at its own speed.
+     * The same for any [plan]: slow motion in some regions only, each with its own label, pictures thinned out
+     * where the clip plays at its own speed, and the clip cut at its ends.
      */
     fun burn(
-        input: File,
+        input: ClipSource,
         output: FileDescriptor,
         orientationHint: Int,
         plan: BurnPlan,
         frameRate: Int,
         bitRate: Int,
+        sound: ClipSource? = null,
         onProgress: (Float) -> Unit = {}
     ) {
-        val extractor = MediaExtractor()
+        var extractorRef: MediaExtractor? = null
         var audioExtractor: MediaExtractor? = null
         var decoderRef: MediaCodec? = null
         var encoderRef: MediaCodec? = null
@@ -142,7 +146,7 @@ internal object TimecodeBurner {
         var muxerStarted = false
         var wroteVideo = false
         try {
-            extractor.setDataSource(input.absolutePath)
+            val extractor = input.extractor().also { extractorRef = it }
             val videoIndex = trackIndex(extractor, "video/")
             check(videoIndex >= 0) { "No video track" }
             extractor.selectTrack(videoIndex)
@@ -150,15 +154,21 @@ internal object TimecodeBurner {
             val width = sourceFormat.getInteger(MediaFormat.KEY_WIDTH)
             val height = sourceFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val durationUs = if (sourceFormat.containsKey(MediaFormat.KEY_DURATION)) sourceFormat.getLong(MediaFormat.KEY_DURATION) else 0L
+            // Recording time counts from the first picture of the file, also when the clip starts later.
+            val firstPtsUs = extractor.sampleTime.coerceAtLeast(0L)
+            if (plan.fromUs > 0L) extractor.seekTo(firstPtsUs + plan.fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val shownUs = (if (plan.untilUs == Long.MAX_VALUE) durationUs else plan.untilUs) - plan.fromUs
 
-            val audioIndex = if (plan.keepSound) trackIndex(extractor, "audio/") else -1
-            val audioFormat = if (audioIndex >= 0) extractor.getTrackFormat(audioIndex) else null
-            if (audioIndex >= 0) {
-                audioExtractor = MediaExtractor().apply {
-                    setDataSource(input.absolutePath)
-                    selectTrack(audioIndex)
+            var soundFormat: MediaFormat? = null
+            if (sound != null) {
+                val source = sound.extractor().also { audioExtractor = it }
+                val audioIndex = trackIndex(source, "audio/")
+                if (audioIndex >= 0) {
+                    source.selectTrack(audioIndex)
+                    soundFormat = source.getTrackFormat(audioIndex)
                 }
             }
+            val audioFormat = soundFormat
 
             val encoder = MediaCodec.createEncoderByType(MIME_TYPE).also { encoderRef = it }
             encoder.configure(encoderFormat(sourceFormat, width, height, frameRate, bitRate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -184,7 +194,6 @@ internal object TimecodeBurner {
             val audioBuffer = audioFormat?.let { ByteBuffer.allocateDirect(maxInputSize(it, 64 * 1024)) }
             val glyphs = IntArray(Timecode.LENGTH)
             val pacer = if (plan.minFrameGapUs > 0L) FramePacer(plan.minFrameGapUs) else null
-            var firstPtsUs = -1L
             var inputDone = false
             var decoderDone = false
             var encoderDone = false
@@ -195,10 +204,11 @@ internal object TimecodeBurner {
             fun writeAudioUntil(videoPtsUs: Long) {
                 val source = audioExtractor ?: return
                 val buffer = audioBuffer ?: return
+                if (audioTrack < 0) return
                 while (true) {
                     val sampleTimeUs = source.sampleTime
                     if (sampleTimeUs < 0) return
-                    val ptsUs = (sampleTimeUs - firstPtsUs.coerceAtLeast(0L)).coerceAtLeast(0L)
+                    val ptsUs = sampleTimeUs.coerceAtLeast(0L)
                     if (ptsUs > videoPtsUs) return
                     val size = source.readSampleData(buffer, 0)
                     if (size < 0) return
@@ -215,12 +225,15 @@ internal object TimecodeBurner {
                 if (!inputDone) {
                     val inIndex = decoder.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
                     if (inIndex >= 0) {
-                        val size = extractor.readSampleData(decoder.getInputBuffer(inIndex)!!, 0)
+                        val sampleTimeUs = extractor.sampleTime
+                        // Past the cut at the end nothing needs decoding any more.
+                        val pastEnd = sampleTimeUs >= 0 && sampleTimeUs - firstPtsUs >= plan.untilUs
+                        val size = if (pastEnd) -1 else extractor.readSampleData(decoder.getInputBuffer(inIndex)!!, 0)
                         if (size < 0) {
                             decoder.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            decoder.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                            decoder.queueInputBuffer(inIndex, 0, size, sampleTimeUs, 0)
                             extractor.advance()
                         }
                         active = true
@@ -230,23 +243,22 @@ internal object TimecodeBurner {
                 if (!decoderDone) {
                     val outIndex = decoder.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
                     if (outIndex >= 0) {
-                        val render = info.size > 0
-                        val ptsUs = info.presentationTimeUs
+                        val clipUs = info.presentationTimeUs - firstPtsUs
+                        // Decoding starts at the key frame before the cut; what lies before the cut is not shown.
+                        val render = info.size > 0 && clipUs >= plan.fromUs && clipUs < plan.untilUs
                         val endOfStream = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        if (render && firstPtsUs < 0) firstPtsUs = ptsUs
-                        val clipUs = ptsUs - firstPtsUs
                         val playbackUs = plan.playbackUs(clipUs)
                         // A picture that is left out never reaches the graphics chip.
                         val shown = render && (pacer?.keep(playbackUs) ?: true)
                         decoder.releaseOutputBuffer(outIndex, shown)
                         if (shown) {
                             stage.awaitFrame()
-                            stage.draw(Timecode.glyphs(clipUs, glyphs), plan.labelAt(clipUs), SpeedLabel.dotVisible(playbackUs))
+                            stage.draw(Timecode.glyphs(clipUs - plan.fromUs, glyphs), plan.labelAt(clipUs), SpeedLabel.dotVisible(playbackUs))
                             stage.present(playbackUs * 1000L)
                         }
                         if (render) {
-                            if (durationUs > 0) {
-                                val percent = (clipUs * 100 / durationUs).toInt().coerceIn(0, 100)
+                            if (shownUs > 0) {
+                                val percent = ((clipUs - plan.fromUs) * 100 / shownUs).toInt().coerceIn(0, 100)
                                 if (percent != lastPercent) {
                                     lastPercent = percent
                                     onProgress(percent / 100f)
@@ -311,7 +323,7 @@ internal object TimecodeBurner {
             // stop() throws when nothing was written; the caller sees the first error instead.
             val stopError = if (muxerStarted && wroteVideo) runCatching { muxerRef?.stop() }.exceptionOrNull() else null
             runCatching { muxerRef?.release() }
-            runCatching { extractor.release() }
+            runCatching { extractorRef?.release() }
             runCatching { audioExtractor?.release() }
             if (stopError != null && !failed) throw stopError
         }
