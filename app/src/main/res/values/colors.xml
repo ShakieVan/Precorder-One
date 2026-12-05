@@ -7,4 +7,8 @@
     <color name="scrim">#99000000</color>
     <color name="scrim_light">#59000000</color>
     <color name="text_secondary">#B3FFFFFF</color>
+    <!-- A time-lapse region on the timeline: apart from the amber of slow motion. -->
+    <color name="lapse_blue">#4FC3F7</color>
+    <!-- Over a clip that is picked in the gallery. -->
+    <color name="selected_scrim">#80000000</color>
 </resources>

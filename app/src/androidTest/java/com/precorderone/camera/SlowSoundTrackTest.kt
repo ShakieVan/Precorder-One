@@ -8,7 +8,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 
 /**
  * Sound that is slowed down with the pictures has to stay with them: a bang is heard when it is seen, also eight
@@ -27,6 +29,16 @@ class SlowSoundTrackTest {
             0 -> 0.9
             else -> 0.0
         }
+    }
+
+    /**
+     * The same with a soft knock instead of the click: half a millisecond long and all to one side. A click of a
+     * few samples is nothing but its highest pitches, and those a tape that runs faster cannot hold; they are left
+     * out there, rightly, and nothing of the click would be heard.
+     */
+    private fun knockClip() = ExportTestSupport.sourceClip(fps = 30, frameCount = 90, toneSeconds = 3) { sample ->
+        val offset = sample - (CLICK_US * rate / 1_000_000L).toInt()
+        if (abs(offset) <= KNOCK_HALF_SAMPLES) 0.9 * (0.5 + 0.5 * cos(PI * offset / KNOCK_HALF_SAMPLES)) else 0.0
     }
 
     /** When the loudest sample of the sound in [source] is heard, in microseconds, and how long the sound is. */
@@ -83,6 +95,46 @@ class SlowSoundTrackTest {
     }
 
     @Test
+    fun soundOfATimeLapseStaysWithThePictures() {
+        val clip = knockClip()
+        try {
+            val (_, recordedUs) = clickOf(ClipSource.of(clip))
+            for (mode in SlowSound.values()) {
+                for (faster in listOf(2, 4)) {
+                    val made = SlowSoundTrack.forWholeClip(context, ClipSource.of(clip), 1.0 / faster, mode)
+                    assertNotNull("no sound made ($mode, $faster×)", made)
+                    try {
+                        val (heardUs, lengthUs) = clickOf(made!!.source)
+                        Log.i(TAG, "$mode, time lapse $faster×: click at $heardUs us of $lengthUs us")
+                        // Twice as fast, the click of 1 s is heard at 0.5 s.
+                        assertEquals("click ($mode, $faster×)", CLICK_US.toDouble() / faster, heardUs.toDouble(), 30_000.0)
+                        assertEquals("length ($mode, $faster×)", recordedUs.toDouble() / faster, lengthUs.toDouble(), 50_000.0)
+                    } finally {
+                        made!!.discard()
+                    }
+                }
+            }
+            // Slow motion, then a time lapse, the click in the time lapse: 0.5 s four times slower take 2 s, then
+            // 0.5 s of recording at twice the speed take 0.25 s.
+            val plan = SpeedPlan(listOf(SlowRegion(0L, 500_000L, 4.0), SlowRegion(500_000L, 2_000_000L, 0.5)), 3_000_000L)
+            for (mode in SlowSound.values()) {
+                val made = SlowSoundTrack.forPlan(context, ClipSource.of(clip), plan, mode)
+                assertNotNull("no sound made ($mode, mixed)", made)
+                try {
+                    val (heardUs, lengthUs) = clickOf(made!!.source)
+                    Log.i(TAG, "$mode, slow motion and time lapse: click at $heardUs us of $lengthUs us")
+                    assertEquals("click ($mode, mixed)", 2_250_000.0, heardUs.toDouble(), 30_000.0)
+                    assertEquals("length ($mode, mixed)", plan.playbackDurationUs.toDouble(), lengthUs.toDouble(), 100_000.0)
+                } finally {
+                    made!!.discard()
+                }
+            }
+        } finally {
+            clip.delete()
+        }
+    }
+
+    @Test
     fun soundFollowsCutsAndRegions() {
         val clip = clickClip()
         try {
@@ -113,8 +165,6 @@ class SlowSoundTrackTest {
             val source = ClipSource.of(clip)
             val made = SlowSoundTrack.forPlan(context, source, SpeedPlan(emptyList(), 3_000_000L), SlowSound.PITCH_KEPT)
             assertTrue("the sound was made anew", made != null && made.source === source)
-            // A time lapse has no sound.
-            assertEquals(null, SlowSoundTrack.forWholeClip(context, source, 0.5, SlowSound.PITCH_KEPT))
         } finally {
             clip.delete()
         }
@@ -123,5 +173,6 @@ class SlowSoundTrackTest {
     private companion object {
         const val TAG = "SlowSoundTrackTest"
         const val CLICK_US = 1_000_000L
+        const val KNOCK_HALF_SAMPLES = 12
     }
 }

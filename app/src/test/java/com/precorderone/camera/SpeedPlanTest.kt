@@ -1,8 +1,10 @@
 package com.precorderone.camera
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeedPlanTest {
@@ -127,6 +129,63 @@ class SpeedPlanTest {
         assertEquals(listOf(2, 4), SpeedPlan.factorsFor(60))
         assertEquals(listOf(2), SpeedPlan.factorsFor(30))
         assertEquals(listOf(2), SpeedPlan.factorsFor(24))
+    }
+
+    @Test
+    fun regionCanAlsoBeATimeLapse() {
+        assertEquals(listOf(2.0, 4.0, 8.0, 16.0, 0.5, 0.25), SpeedPlan.speedsFor(240))
+        assertEquals(listOf(2.0, 0.5, 0.25), SpeedPlan.speedsFor(30))
+
+        // Two seconds of recording at twice the speed take one second.
+        val plan = SpeedPlan(listOf(SlowRegion(1 * second, 3 * second, 0.5)), 5 * second)
+        assertTrue(plan.regions.single().isTimeLapse)
+        assertEquals(1 * second, plan.playbackUs(1 * second))
+        assertEquals(1_500_000L, plan.playbackUs(2 * second))
+        assertEquals(2 * second, plan.playbackUs(3 * second))
+        assertEquals(4 * second, plan.playbackDurationUs)
+        assertEquals(
+            listOf(SlowRegion(0L, 1 * second, 1.0), SlowRegion(1 * second, 3 * second, 0.5), SlowRegion(3 * second, 5 * second, 1.0)),
+            plan.stretches()
+        )
+
+        // Slow motion and time lapse side by side, and a cut inside the time lapse.
+        val mixed = SpeedPlan(
+            listOf(SlowRegion(0L, 1 * second, 4.0), SlowRegion(1 * second, 5 * second, 0.25)),
+            5 * second, trimStartUs = 0L, trimEndUs = 3 * second
+        )
+        assertEquals(4 * second, mixed.playbackUs(1 * second))
+        assertEquals(4_500_000L, mixed.playbackDurationUs)
+    }
+
+    @Test
+    fun regionsThatChangeNothingOrRaceAreDropped() {
+        val plan = SpeedPlan(
+            listOf(
+                SlowRegion(0L, 1 * second, 1.0),
+                SlowRegion(1 * second, 2 * second, 0.1),
+                SlowRegion(2 * second, 3 * second, 0.25),
+                SlowRegion(3 * second, 4 * second, 0.0)
+            ),
+            5 * second
+        )
+        assertEquals(listOf(SlowRegion(2 * second, 3 * second, 0.25)), plan.regions)
+    }
+
+    @Test
+    fun frameRateOfTheResultIsPartOfTheEdit() {
+        val recorded = ClipNotes(recordFps = 240, regions = listOf(SlowRegion(second, 2 * second, 4.0)))
+        // Nothing chosen: as many pictures as recorded, but not more than a screen shows.
+        assertEquals(60, recorded.resultFps)
+        assertEquals(30, ClipNotes(recordFps = 30).resultFps)
+        assertEquals(24, recorded.copy(playbackFps = 24).resultFps)
+        // Notes without a frame rate read like the ones older versions wrote, so their clips stay up to date.
+        assertEquals("0-0|1000000-2000000x4.0", recorded.edit)
+        assertEquals("0-0|1000000-2000000x4.0@30", recorded.copy(playbackFps = 30).edit)
+        val made = recorded.copy(result = "a.mp4", rendered = recorded.edit)
+        assertTrue(made.resultIsCurrent)
+        assertFalse(made.copy(playbackFps = 30).resultIsCurrent)
+        // When it was recorded does not change the clip.
+        assertTrue(made.copy(recordedAtMs = 5L).resultIsCurrent)
     }
 
     @Test

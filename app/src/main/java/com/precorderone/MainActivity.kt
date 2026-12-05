@@ -2,8 +2,6 @@ package com.precorderone
 
 import android.Manifest
 import android.content.ActivityNotFoundException
-import android.content.ContentUris
-import android.provider.MediaStore
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -40,6 +38,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.precorderone.camera.ClipOverlay
 import com.precorderone.camera.FpsCatalog
 import com.precorderone.camera.LensOption
+import com.precorderone.camera.ClipLibrary
 import com.precorderone.camera.PrecorderEngine
 import com.precorderone.camera.SpeedLabel
 import com.precorderone.data.PrecorderSettings
@@ -97,7 +96,12 @@ class MainActivity : AppCompatActivity() {
     private val permissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        if (permissions.values.all { it }) {
+        // The microphone is optional: without it the clips have no sound, and the settings say so.
+        if (permissions[Manifest.permission.RECORD_AUDIO] == false) {
+            settingsRepository.setRecordAudio(false)
+            Toast.makeText(this, R.string.pref_audio_denied, Toast.LENGTH_LONG).show()
+        }
+        if (hasPermissions()) {
             bindCamera()
         } else {
             Toast.makeText(this, R.string.camera_permission_required, Toast.LENGTH_LONG).show()
@@ -290,8 +294,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * The camera is needed; the microphone is asked for along with it while sound is switched on, which it is until
+     * somebody switches it off.
+     */
     private fun requestPermissionsIfNeeded() {
-        if (hasPermissions()) bindCamera() else permissionsLauncher.launch(REQUIRED_PERMISSIONS)
+        val wanted = REQUIRED_PERMISSIONS.toMutableList()
+        if (settingsRepository.load().recordAudio) wanted += Manifest.permission.RECORD_AUDIO
+        val missing = wanted.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) bindCamera() else permissionsLauncher.launch(missing.toTypedArray())
     }
 
     private fun hasPermissions(): Boolean =
@@ -399,16 +410,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateProfileChip(settings: PrecorderSettings) {
-        val factor = settings.targetFps.toFloat() / settings.playbackFps.coerceAtLeast(1)
-        // Same condition as the engine: no sound in a time lapse, and none without the microphone permission.
-        val withAudio = settings.recordAudio && settings.targetFps >= settings.playbackFps &&
+        val scale = settings.timeScale
+        // Same condition as the engine: no sound without the microphone permission.
+        val withAudio = settings.recordAudio &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val audioSuffix = if (withAudio) getString(R.string.profile_audio_suffix) else ""
-        val profile = if (factor <= 1.01f) {
-            getString(R.string.profile_realtime, settings.targetFps)
-        } else {
-            val factorText = if (abs(factor - factor.roundToInt()) < 0.05f) "${factor.roundToInt()}" else String.format("%.1f", factor)
-            getString(R.string.profile_slowmo, settings.targetFps, factorText)
+        val separator = DecimalFormatSymbols.getInstance().decimalSeparator
+        val profile = when {
+            scale > 1.01 -> getString(R.string.profile_slowmo, settings.targetFps, SpeedLabel.factor(scale, separator))
+            scale < 0.99 -> getString(R.string.profile_time_lapse, settings.targetFps, SpeedLabel.factor(1.0 / scale, separator))
+            else -> getString(R.string.profile_realtime, settings.targetFps)
         }
         binding.profileChip.text = profile + audioSuffix
     }
@@ -551,6 +562,7 @@ class MainActivity : AppCompatActivity() {
             currentPhysicalRotation,
             overlay = clipOverlay(settings),
             keepOriginal = settingsRepository.keepOriginal(),
+            makeResult = settingsRepository.autoResult(),
             slowSound = settingsRepository.slowSound(),
             // Burning the overlay in takes a while for long clips: show how far it is.
             onProgress = { progress ->
@@ -566,7 +578,7 @@ class MainActivity : AppCompatActivity() {
                 isSaving = false
                 saveProgress = null
                 val uri = result.uri
-                if (uri != null) onClipSaved(uri, result.overlayMissing) else showMessage(getString(R.string.saved_failed))
+                if (uri != null) onClipSaved(uri, result) else showMessage(getString(R.string.saved_failed))
                 updateBufferUi()
             }
         }
@@ -580,20 +592,29 @@ class MainActivity : AppCompatActivity() {
 
     /** "Zeitlupe 8×" or "Zeitraffer 2×"; nothing for a clip that plays at the speed it was recorded at. */
     private fun speedLabel(settings: PrecorderSettings): String? {
-        val recordFps = settings.targetFps
-        val playbackFps = settings.playbackFps.coerceAtLeast(1)
-        if (recordFps == playbackFps) return null
-        val text = if (recordFps > playbackFps) R.string.overlay_slow_motion else R.string.overlay_time_lapse
-        return getString(text, SpeedLabel.factor(recordFps, playbackFps, DecimalFormatSymbols.getInstance().decimalSeparator))
+        val scale = settings.timeScale
+        if (scale == 1.0) return null
+        val separator = DecimalFormatSymbols.getInstance().decimalSeparator
+        return if (scale > 1.0) {
+            getString(R.string.overlay_slow_motion, SpeedLabel.factor(scale, separator))
+        } else {
+            getString(R.string.overlay_time_lapse, SpeedLabel.factor(1.0 / scale, separator))
+        }
     }
 
-    private fun onClipSaved(uri: Uri, overlayMissing: Boolean) {
+    private fun onClipSaved(uri: Uri, result: PrecorderEngine.ExportResult) {
         lastClipUri = uri
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             binding.btnTrigger.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         }
-        val message = if (overlayMissing) R.string.saved_without_overlay else R.string.saved_success
-        showMessage(getString(message), R.string.saved_open) { openLastClip() }
+        val message = when {
+            result.originalOnly -> R.string.saved_original_only
+            result.overlayMissing -> R.string.saved_without_overlay
+            else -> R.string.saved_success
+        }
+        // An original opens in the editor, where its finished clip is made.
+        val action = if (result.originalOnly) R.string.saved_edit else R.string.saved_open
+        showMessage(getString(message), action) { openLastClip() }
         showLastClip(uri)
     }
 
@@ -619,23 +640,9 @@ class MainActivity : AppCompatActivity() {
     /** Like a camera app, the thumbnail shows the newest clip right from the start, not only after the first save. */
     private fun loadNewestClip() {
         lifecycleScope.launch {
+            val folder = settingsRepository.load().outputFolderUri
             val newest = withContext(Dispatchers.IO) {
-                runCatching {
-                    // Without media permissions MediaStore only lists the app's own files: exactly the saved clips.
-                    contentResolver.query(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                        arrayOf(MediaStore.Video.Media._ID),
-                        "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?",
-                        arrayOf("precorder_%"),
-                        "${MediaStore.Video.Media.DATE_ADDED} DESC"
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0))
-                        } else {
-                            null
-                        }
-                    }
-                }.getOrNull()
+                runCatching { ClipLibrary.newest(applicationContext, folder) }.getOrNull()
             } ?: return@launch
             if (lastClipUri == null) showLastClip(newest)
         }

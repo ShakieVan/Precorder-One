@@ -49,11 +49,18 @@ class QuickSettingsSheet(
         val playbackOptions = PLAYBACK_FPS.map { fps ->
             val factor = settings.targetFps.toFloat() / fps
             val factorText = if (factor % 1f == 0f) factor.toInt().toString() else String.format("%.1f", factor)
-            val label = if (factor > 1f) context.getString(R.string.quick_slowmo, fps, factorText) else "$fps fps"
+            // With a time lapse set this is only the frame rate of the clip: the speed is the time lapse's.
+            val label = if (factor > 1f && settings.timeLapse <= 1) context.getString(R.string.quick_slowmo, fps, factorText) else "$fps fps"
             fps.toString() to label
         }
         binding.playbackGroup.fill(playbackOptions, settings.playbackFps.toString()) {
             update(binding) { copy(playbackFps = it.toInt()) }
+        }
+        val timeLapseOptions = SettingsRepository.TIME_LAPSE_STEPS.map {
+            it.toString() to if (it <= 1) context.getString(R.string.quick_post_roll_off) else context.getString(R.string.clip_factor, it)
+        }
+        binding.timeLapseGroup.fill(timeLapseOptions, settings.timeLapse.toString()) {
+            update(binding) { copy(timeLapse = it.toInt()) }
         }
         binding.loopGroup.fill(LOOP_SECONDS.map { it.toString() to "$it s" }, settings.loopSeconds.toString()) {
             update(binding) { copy(loopSeconds = it.toInt()) }

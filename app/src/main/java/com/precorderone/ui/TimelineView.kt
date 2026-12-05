@@ -22,7 +22,8 @@ import java.text.DecimalFormatSymbols
 import kotlin.math.abs
 
 /**
- * The clip as a strip of pictures with its slow-motion regions on top and a line where the player is.
+ * The clip as a strip of pictures with its regions on top (slow motion amber, time lapse blue) and a line where the
+ * player is.
  *
  * A finger on the strip moves the player. With [editable] set, a touch on a region selects it, and the two handles
  * of the selected region can be dragged; the player then shows the picture under the handle.
@@ -137,8 +138,10 @@ class TimelineView @JvmOverloads constructor(
         strokeWidth = 2 * density
         strokeCap = Paint.Cap.ROUND
     }
-    private val regionPaint = Paint().apply { color = ContextCompat.getColor(context, R.color.buffer_amber) }
-    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ContextCompat.getColor(context, R.color.buffer_amber) }
+    private val slowColor = ContextCompat.getColor(context, R.color.buffer_amber)
+    private val lapseColor = ContextCompat.getColor(context, R.color.lapse_blue)
+    private val regionPaint = Paint()
+    private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val playheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -181,9 +184,15 @@ class TimelineView @JvmOverloads constructor(
         regions.forEachIndexed { index, region ->
             val left = xOf(region.startUs)
             val right = xOf(region.endUs)
+            regionPaint.color = if (region.isTimeLapse) lapseColor else slowColor
             regionPaint.alpha = if (index == selected) 170 else 110
             canvas.drawRect(left, track.top, right, track.bottom, regionPaint)
-            val label = SpeedLabel.factor(region.factor, decimalSeparator) + "×"
+            // "4×" is four times slower, "»2×" two times faster.
+            val label = if (region.isTimeLapse) {
+                "»" + SpeedLabel.factor(1.0 / region.factor, decimalSeparator) + "×"
+            } else {
+                SpeedLabel.factor(region.factor, decimalSeparator) + "×"
+            }
             if (right - left > textPaint.measureText(label) + 2 * handleWidth) {
                 canvas.drawText(label, (left + right) / 2f, track.centerY() - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint)
             }
@@ -202,6 +211,7 @@ class TimelineView @JvmOverloads constructor(
                 drawHandle(canvas, left)
                 drawHandle(canvas, right)
             } else {
+                edgePaint.color = if (region.isTimeLapse) lapseColor else slowColor
                 canvas.drawRect(left - density, track.top, left + density, track.bottom, edgePaint)
                 canvas.drawRect(right - density, track.top, right + density, track.bottom, edgePaint)
             }

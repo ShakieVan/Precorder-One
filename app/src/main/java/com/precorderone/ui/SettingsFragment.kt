@@ -66,6 +66,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
         setupCameraListPreference(requireContext())
+        setupAutoResultPreference()
         setupStoragePreference()
         setupAspectRatioSummary()
         setupUpdatePreferences()
@@ -90,6 +91,27 @@ class SettingsFragment : PreferenceFragmentCompat() {
             } else {
                 AppUpdater.check(manual = true)
             }
+            true
+        }
+    }
+
+    /**
+     * "Ergebnis automatisch erzeugen" hangs on "Original mitspeichern": without an original the finished clip is all
+     * there is to save, so the switch is on and locked. Switching the original on switches it off (the finished clip
+     * can then wait for the editor), and from there it is free to be switched on again.
+     */
+    private fun setupAutoResultPreference() {
+        val keepOriginal = findPreference<SwitchPreferenceCompat>(KEY_KEEP_ORIGINAL) ?: return
+        val autoResult = findPreference<SwitchPreferenceCompat>(KEY_AUTO_RESULT) ?: return
+        fun lockWithout(original: Boolean) {
+            autoResult.isEnabled = original
+            if (!original) autoResult.isChecked = true
+        }
+        lockWithout(keepOriginal.isChecked)
+        keepOriginal.setOnPreferenceChangeListener { _, newValue ->
+            val original = newValue == true
+            lockWithout(original)
+            if (original) autoResult.isChecked = false
             true
         }
     }
@@ -214,6 +236,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
         private const val KEY_TARGET_FPS = "target_fps"
         private const val KEY_ASPECT_RATIO = "aspect_ratio"
         private const val KEY_RECORD_AUDIO = "record_audio"
+        private const val KEY_KEEP_ORIGINAL = "keep_original"
+        private const val KEY_AUTO_RESULT = "auto_result"
         private const val KEY_APP_VERSION = "app_version"
         private const val KEY_APP_UPDATE = "app_update"
     }

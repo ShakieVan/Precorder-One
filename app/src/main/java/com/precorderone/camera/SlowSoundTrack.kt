@@ -17,8 +17,8 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * The sound of a finished clip, made from the sound of its original: slowed down wherever the pictures are, so that
- * what is heard stays with what is seen, and cut where the clip is cut.
+ * The sound of a finished clip, made from the sound of its original: slowed down or sped up wherever the pictures
+ * are, so that what is heard stays with what is seen, and cut where the clip is cut.
  *
  * The original's sound is unpacked into samples, [SlowSoundRenderer] stretches them, and the result is packed again
  * into a file of its own, whose track [TimecodeBurner] and [ClipMuxer] put beside the pictures as it is.
@@ -72,13 +72,11 @@ internal object SlowSoundTrack {
     }
 
     /**
-     * The sound for [original] played [timeScale] times slower from start to end; null if there is none. A time
-     * lapse has no sound: nothing can be understood in it.
+     * The sound for [original] played [timeScale] times slower from start to end (below 1: faster, a time lapse);
+     * null if there is none.
      */
-    fun forWholeClip(context: Context, original: ClipSource, timeScale: Double, mode: SlowSound, onProgress: (Float) -> Unit = {}): Made? {
-        if (timeScale < 1.0) return null
-        return make(context, original, timeScale == 1.0, mode, onProgress) { soundUs -> listOf(SlowRegion(0L, soundUs, timeScale)) }
-    }
+    fun forWholeClip(context: Context, original: ClipSource, timeScale: Double, mode: SlowSound, onProgress: (Float) -> Unit = {}): Made? =
+        make(context, original, timeScale == 1.0, mode, onProgress) { soundUs -> listOf(SlowRegion(0L, soundUs, timeScale)) }
 
     /**
      * [untouched]: the finished clip plays like the original from start to end, so its sound can stay as it is.

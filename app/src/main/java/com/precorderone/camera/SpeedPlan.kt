@@ -4,16 +4,20 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * A stretch of a clip that plays [factor] times slower than it was recorded. [startUs] and [endUs] are recording
- * time since the first frame; the end is not part of the stretch.
+ * A stretch of a clip that plays [factor] times slower than it was recorded; with a factor below 1 it plays faster
+ * (0.5: a time lapse of 2×). [startUs] and [endUs] are recording time since the first frame; the end is not part of
+ * the stretch.
  */
 data class SlowRegion(val startUs: Long, val endUs: Long, val factor: Double) {
     val lengthUs: Long get() = endUs - startUs
+
+    /** Faster than recorded. */
+    val isTimeLapse: Boolean get() = factor < 1.0
 }
 
 /**
- * How a clip plays: at the speed it was recorded at, except in its slow-motion [regions]. Free of Android classes,
- * tested on the PC.
+ * How a clip plays: at the speed it was recorded at, except in its [regions], which run in slow motion or as a time
+ * lapse. Free of Android classes, tested on the PC.
  *
  * Regions are kept in order, inside 0..[durationUs] and apart from each other; what does not fit is cut or dropped.
  *
@@ -86,6 +90,12 @@ class SpeedPlan(regions: List<SlowRegion>, val durationUs: Long, trimStartUs: Lo
         /** Slow-motion steps on offer. */
         private val FACTORS = listOf(2, 4, 8, 16, 32)
 
+        /** Time-lapse steps on offer, as how many times faster the clip plays. */
+        val TIME_LAPSE_STEPS = listOf(2, 4)
+
+        /** The fastest time lapse a region can have: beyond it nothing can be made out, in the picture or the sound. */
+        const val MIN_FACTOR = 0.25
+
         /** Fewer pictures per second than this no longer look like a moving picture. */
         private const val MIN_PICTURES_PER_SECOND = 15
 
@@ -96,13 +106,20 @@ class SpeedPlan(regions: List<SlowRegion>, val durationUs: Long, trimStartUs: Lo
         fun factorsFor(recordFps: Int): List<Int> =
             FACTORS.filter { it == FACTORS.first() || recordFps / it >= MIN_PICTURES_PER_SECOND }
 
+        /**
+         * Everything a region can be set to, as factors: the slow-motion steps for [recordFps] first, then the time
+         * lapses (0.5 for 2× faster, 0.25 for 4×).
+         */
+        fun speedsFor(recordFps: Int): List<Double> =
+            factorsFor(recordFps).map { it.toDouble() } + TIME_LAPSE_STEPS.map { 1.0 / it }
+
         private fun tidy(regions: List<SlowRegion>, durationUs: Long): List<SlowRegion> {
             val result = ArrayList<SlowRegion>()
             var freeFrom = 0L
             regions.sortedBy { it.startUs }.forEach { region ->
                 val start = max(region.startUs, freeFrom)
                 val end = min(region.endUs, durationUs)
-                if (end - start >= MIN_REGION_US && region.factor > 1.0) {
+                if (end - start >= MIN_REGION_US && region.factor >= MIN_FACTOR && region.factor != 1.0) {
                     result += SlowRegion(start, end, region.factor)
                     freeFrom = end
                 }

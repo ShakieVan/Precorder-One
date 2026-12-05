@@ -10,16 +10,13 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 
 /**
- * Makes the finished clip of an original: slow motion in the regions the editor set, cut where it was cut, the label
- * only in the regions and the timecode all the way through. The original itself stays as it is.
+ * Makes the finished clip of an original: slow motion or time lapse in the regions the editor set, cut where it was
+ * cut, the label only in the regions and the timecode all the way through. The original itself stays as it is.
  */
 internal object ClipRenderer {
     private const val TAG = "ClipRenderer"
     private const val MIN_BIT_RATE = 4_000_000L
     private const val MAX_BIT_RATE = 80_000_000L
-
-    /** More pictures per second than this make many players stumble; the finished clip never has more. */
-    const val MAX_PLAYBACK_FPS = 60
 
     /** [timecode]: its corner, null for none. [labelOf]: the text for a slow-motion factor, null for no labels. */
     class Overlay(val timecode: Corner?, val labelOf: ((Double) -> String)?)
@@ -28,10 +25,11 @@ internal object ClipRenderer {
     class Result(val uri: Uri, val name: String, val notes: ClipNotes)
 
     /**
-     * Makes the finished clip of the original at [original] called [originalName] as [notes] say. It takes the place
-     * of the clip made from this original before, if that is still in the folder; otherwise it becomes a new file
-     * beside the original ([outputFolderUri]: the folder picked in the settings, if any). The clip is made in a file
-     * of its own first, so a failure leaves the old one as it was.
+     * Makes the finished clip of the original at [original] called [originalName] as [notes] say, as the file
+     * [resultName] (null: the clip made from this original before, or the name of the original without its
+     * "_Original"). A finished clip of that name is replaced; otherwise the clip becomes a new file beside the
+     * original ([outputFolderUri]: the folder picked in the settings, if any). The clip is made in a file of its own
+     * first, so a failure leaves an old one as it was.
      *
      * [sound]: how the sound is slowed down with the pictures, null for a clip without sound. Afterwards the notes
      * in the original say which clip shows them. Returns null on failure.
@@ -44,6 +42,7 @@ internal object ClipRenderer {
         outputFolderUri: String?,
         overlay: Overlay,
         sound: SlowSound?,
+        resultName: String? = null,
         onProgress: (Float) -> Unit = {}
     ): Result? {
         val temp = ClipStore.newTemp(context)
@@ -55,10 +54,11 @@ internal object ClipRenderer {
             val tidy = notes.tidied(described.durationUs)
             val plan = tidy.plan(described.durationUs)
             val recordFps = tidy.recordFps.coerceAtLeast(1)
-            val playbackFps = recordFps.coerceAtMost(MAX_PLAYBACK_FPS)
+            val playbackFps = tidy.resultFps
             // Bits per picture as recorded plus a reserve, so that encoding a second time costs no visible quality.
             val recordedBitRate = source.length() * 8_000_000L / described.durationUs.coerceAtLeast(1L)
-            val bitRate = (recordedBitRate * playbackFps / recordFps * 13 / 10).coerceIn(MIN_BIT_RATE, MAX_BIT_RATE).toInt()
+            val bitRate = (recordedBitRate * playbackFps.coerceAtMost(recordFps) / recordFps * 13 / 10)
+                .coerceIn(MIN_BIT_RATE, MAX_BIT_RATE).toInt()
             val burnPlan = BurnPlan.regions(plan, overlay.timecode, 1_000_000L / playbackFps, overlay.labelOf)
 
             val withSound = sound != null && described.hasSound
@@ -84,11 +84,13 @@ internal object ClipRenderer {
                 }
             }
 
-            val (uri, name) = replaceResult(context, tidy.result, outputFolderUri, temp)
-                ?: newResult(context, originalName, outputFolderUri, temp)
+            val wanted = resultName ?: tidy.result ?: ClipLibrary.resultName(originalName)
+            val (uri, name) = replaceResult(context, wanted, outputFolderUri, temp)
+                ?: newResult(context, wanted, outputFolderUri, temp)
                 ?: error("Clip cannot be written")
             val saved = tidy.copy(result = name, rendered = tidy.edit)
             if (!ClipStore.saveNotes(context, original, originalName, saved)) Log.w(TAG, "Notes of $originalName not saved")
+            forgetResult(context, outputFolderUri, name, originalName)
             return Result(uri, name, saved)
         } catch (e: Exception) {
             Log.e(TAG, "Rendering $originalName failed", e)
@@ -100,10 +102,29 @@ internal object ClipRenderer {
         }
     }
 
-    /** Puts [temp] in the place of the finished clip called [name]; null if there is no such clip any more. */
-    private fun replaceResult(context: Context, name: String?, outputFolderUri: String?, temp: File): Pair<Uri, String>? {
-        name ?: return null
-        val old = ClipLibrary.list(context, outputFolderUri).firstOrNull { it.name == name && !it.isOriginal } ?: return null
+    /**
+     * The clip called [resultName] now shows the original [keeper]. Any other original that named it as its finished
+     * clip has lost it: its notes say so, or its editor would claim the clip shows an edit it no longer does.
+     */
+    private fun forgetResult(context: Context, outputFolderUri: String?, resultName: String, keeper: String) {
+        runCatching {
+            ClipLibrary.list(context, outputFolderUri)
+                .filter { it.isOriginal && !it.name.equals(keeper, ignoreCase = true) }
+                .forEach { other ->
+                    val notes = other.notes ?: return@forEach
+                    if (!notes.result.equals(resultName, ignoreCase = true)) return@forEach
+                    ClipStore.saveNotes(context, other.uri, other.name, notes.copy(result = null, rendered = null))
+                }
+        }.onFailure { Log.w(TAG, "Other originals of $resultName not updated", it) }
+    }
+
+    /**
+     * Puts [temp] in the place of the finished clip called [name]; null if there is no such clip. An original is
+     * never written over: its name is not to be had for a finished clip.
+     */
+    private fun replaceResult(context: Context, name: String, outputFolderUri: String?, temp: File): Pair<Uri, String>? {
+        val old = ClipLibrary.list(context, outputFolderUri).firstOrNull { it.name.equals(name, ignoreCase = true) } ?: return null
+        check(!old.isOriginal) { "$name is an original" }
         return runCatching {
             val out = context.contentResolver.openOutputStream(old.uri, "wt") ?: error("Clip cannot be opened")
             out.use { stream -> temp.inputStream().use { it.copyTo(stream) } }
@@ -111,8 +132,7 @@ internal object ClipRenderer {
         }.onFailure { Log.w(TAG, "$name cannot be replaced, the clip becomes a new file", it) }.getOrNull()
     }
 
-    private fun newResult(context: Context, originalName: String, outputFolderUri: String?, temp: File): Pair<Uri, String>? {
-        val wanted = ClipLibrary.resultName(originalName)
+    private fun newResult(context: Context, wanted: String, outputFolderUri: String?, temp: File): Pair<Uri, String>? {
         val output = ClipOutput.create(context, outputFolderUri, wanted) ?: return null
         try {
             // The stream is not closed: the descriptor belongs to the output.

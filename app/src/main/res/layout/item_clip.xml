@@ -51,6 +51,24 @@
         android:textSize="10sp"
         android:visibility="gone" />
 
+    <!-- Picked in the multiple selection: dimmed, with a tick. -->
+    <View
+        android:id="@+id/selectedScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/selected_scrim"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/selectedMark"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="6dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_check_circle"
+        android:visibility="gone" />
+
     <TextView
         android:id="@+id/duration"
         android:layout_width="wrap_content"

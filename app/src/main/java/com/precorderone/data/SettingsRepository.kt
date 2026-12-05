@@ -22,7 +22,8 @@ class SettingsRepository(context: Context) {
         triggerWithVolumeDown = prefs.getBoolean(KEY_VOLUME_TRIGGER, true),
         aspectRatio = prefs.getString(KEY_ASPECT_RATIO, "16:9") ?: "16:9",
         postRollSeconds = prefs.getString(KEY_POST_ROLL, "0")?.toIntOrNull()?.coerceIn(0, 10) ?: 0,
-        recordAudio = prefs.getBoolean(KEY_RECORD_AUDIO, false)
+        recordAudio = prefs.getBoolean(KEY_RECORD_AUDIO, true),
+        timeLapse = prefs.getString(KEY_TIME_LAPSE, "1")?.toIntOrNull()?.takeIf { it in TIME_LAPSE_STEPS } ?: 1
     )
 
     /** False while the frame rate is still the preset, which not every camera offers. */
@@ -60,6 +61,20 @@ class SettingsRepository(context: Context) {
      */
     fun keepOriginal(): Boolean = prefs.getBoolean(KEY_KEEP_ORIGINAL, true)
 
+    /**
+     * Whether the finished clip is made right when a recording is saved. Without an original there is nothing else
+     * to save, so then always; with one it can be left for the editor, which saves the recording much faster.
+     */
+    fun autoResult(): Boolean = !keepOriginal() || prefs.getBoolean(KEY_AUTO_RESULT, true)
+
+    /** Sound is on but the microphone was not allowed: off again, so the settings say what happens. */
+    fun setRecordAudio(enabled: Boolean) = prefs.edit().putBoolean(KEY_RECORD_AUDIO, enabled).apply()
+
+    /** The gallery as a list with file names; false: as a grid of pictures. */
+    fun galleryAsList(): Boolean = prefs.getBoolean(KEY_GALLERY_LIST, false)
+
+    fun setGalleryAsList(enabled: Boolean) = prefs.edit().putBoolean(KEY_GALLERY_LIST, enabled).apply()
+
     fun save(settings: PrecorderSettings) {
         prefs.edit()
             .putString(KEY_LOOP_SECONDS, settings.loopSeconds.toString())
@@ -73,6 +88,7 @@ class SettingsRepository(context: Context) {
             .putString(KEY_ASPECT_RATIO, settings.aspectRatio)
             .putString(KEY_POST_ROLL, settings.postRollSeconds.toString())
             .putBoolean(KEY_RECORD_AUDIO, settings.recordAudio)
+            .putString(KEY_TIME_LAPSE, settings.timeLapse.toString())
             .apply()
     }
 
@@ -95,5 +111,11 @@ class SettingsRepository(context: Context) {
         const val KEY_GALLERY_APP = "gallery_app"
         const val KEY_KEEP_ORIGINAL = "keep_original"
         const val KEY_SLOW_SOUND = "slow_sound"
+        const val KEY_TIME_LAPSE = "time_lapse"
+        const val KEY_AUTO_RESULT = "auto_result"
+        const val KEY_GALLERY_LIST = "gallery_list"
+
+        /** 1: no time lapse. */
+        val TIME_LAPSE_STEPS = listOf(1, 2, 4)
     }
 }

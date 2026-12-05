@@ -39,7 +39,7 @@ class SettingsUiTest {
     private val context get() = instrumentation.targetContext
 
     @Test
-    fun settingsOfferAMinuteOfBufferAndTheTimecodeSwitch() {
+    fun settingsOfferAMinuteOfBufferAndTheTimecodeSwitch(): Unit = KeptSettings.restoringAfter {
         PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit()
         LockedPhone.showingActivities {
             ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
@@ -65,7 +65,10 @@ class SettingsUiTest {
                     assertNotNull(speedLabel)
                     assertTrue(speedLabel!!.isChecked)
                     assertTrue(SettingsRepository(activity).showSpeedLabel())
+                    // The list is longer than the screen by now.
+                    fragment.scrollToPreference("burn_timecode")
                 }
+                SystemClock.sleep(500)
                 onView(withText(R.string.pref_timecode_title)).check(matches(isDisplayed()))
                 LockedPhone.screenshot("settings")
                 onView(withText(R.string.pref_timecode_title)).perform(click())
@@ -79,9 +82,68 @@ class SettingsUiTest {
         }
     }
 
+    /**
+     * "Ergebnis automatisch erzeugen" hangs on "Original mitspeichern": without an original it is on and locked,
+     * switching the original on switches it off, and from there it can be switched on again.
+     */
     @Test
-    fun quickMenuSetsBufferLengthAndTimecode() {
+    fun resultIsMadeRightAwayUnlessTheOriginalIsKept(): Unit = KeptSettings.restoringAfter {
+        PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit()
+        val repository = SettingsRepository(context)
+        LockedPhone.showingActivities {
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                fun switches(check: (SwitchPreferenceCompat, SwitchPreferenceCompat) -> Unit) = scenario.onActivity { activity ->
+                    val fragment = activity.supportFragmentManager.fragments.filterIsInstance<PreferenceFragmentCompat>().single()
+                    check(fragment.findPreference("keep_original")!!, fragment.findPreference("auto_result")!!)
+                }
+                scenario.onActivity { activity ->
+                    activity.supportFragmentManager.fragments.filterIsInstance<PreferenceFragmentCompat>().single().scrollToPreference("auto_result")
+                }
+                SystemClock.sleep(500)
+                // As installed: sound, time lapse off, the original and the finished clip.
+                assertTrue(repository.load().recordAudio)
+                assertEquals(1, repository.load().timeLapse)
+                switches { original, result ->
+                    assertTrue(original.isChecked)
+                    assertTrue(result.isChecked)
+                    assertTrue(result.isEnabled)
+                }
+                assertTrue(repository.autoResult())
+                LockedPhone.screenshot("settings_result")
+
+                // Without an original the finished clip is all there is: on, and not to be changed.
+                onView(withText(R.string.pref_keep_original_title)).perform(click())
+                switches { original, result ->
+                    assertFalse(original.isChecked)
+                    assertTrue(result.isChecked)
+                    assertFalse(result.isEnabled)
+                }
+                assertTrue(repository.autoResult())
+                SystemClock.sleep(300)
+                LockedPhone.screenshot("settings_result_locked")
+
+                // The original switched on again switches the finished clip off ...
+                onView(withText(R.string.pref_keep_original_title)).perform(click())
+                switches { original, result ->
+                    assertTrue(original.isChecked)
+                    assertFalse(result.isChecked)
+                    assertTrue(result.isEnabled)
+                }
+                assertFalse(repository.autoResult())
+
+                // ... and it can be switched on again.
+                onView(withText(R.string.pref_auto_result_title)).perform(click())
+                switches { _, result -> assertTrue(result.isChecked) }
+                assertTrue(repository.autoResult())
+            }
+        }
+    }
+
+    @Test
+    fun quickMenuSetsBufferLengthAndTimecode(): Unit = KeptSettings.restoringAfter {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+        // Sound is on unless switched off, and the camera screen asks for the microphone when it starts.
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit()
         LockedPhone.showingActivities {
             ActivityScenario.launch(MainActivity::class.java).use {
@@ -113,6 +175,15 @@ class SettingsUiTest {
                 assertEquals(Corner.BOTTOM_RIGHT, repository.timecodeCorner())
                 // Switching the timecode does not touch the recording settings.
                 assertEquals(60, repository.load().loopSeconds)
+
+                // A time lapse of its own, at any frame rate: "Aus", "2×", "4×".
+                val inTimeLapseRow = withParent(withId(R.id.timeLapseGroup))
+                onView(allOf(withText(R.string.quick_post_roll_off), inTimeLapseRow)).inRoot(isDialog()).perform(scrollTo()).check(matches(isChecked()))
+                onView(allOf(withText("4×"), inTimeLapseRow)).inRoot(isDialog()).perform(scrollTo(), click())
+                assertEquals(4, repository.load().timeLapse)
+                assertEquals(0.25, repository.load().timeScale, 0.0)
+                SystemClock.sleep(500)
+                LockedPhone.screenshot("quickmenu_timelapse")
             }
         }
     }

@@ -47,6 +47,17 @@
         <item>60</item>
     </string-array>
 
+    <string-array name="time_lapse_entries">
+        <item>Aus</item>
+        <item>2× schneller</item>
+        <item>4× schneller</item>
+    </string-array>
+    <string-array name="time_lapse_values">
+        <item>1</item>
+        <item>2</item>
+        <item>4</item>
+    </string-array>
+
     <string-array name="corner_entries">
         <item>Oben links</item>
         <item>Oben rechts</item>
@@ -71,7 +82,7 @@
 
     <string-array name="slow_sound_entries">
         <item>Tonhöhe halten</item>
-        <item>Natürlich (tiefer)</item>
+        <item>Natürlich (tiefer/höher)</item>
     </string-array>
     <string-array name="slow_sound_values">
         <item>pitch</item>

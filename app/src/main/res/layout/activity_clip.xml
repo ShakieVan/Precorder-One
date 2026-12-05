@@ -22,16 +22,23 @@
             android:contentDescription="@string/settings_back"
             android:src="@drawable/ic_arrow_back" />
 
+        <!-- The name of the clip without "_Original" (the badge says that); a tap renames it. Shrinks to fit. -->
         <TextView
             android:id="@+id/title"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="40dp"
             android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
             android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
             android:ellipsize="end"
+            android:gravity="center_vertical"
             android:maxLines="1"
             android:textColor="@android:color/white"
-            android:textSize="16sp" />
+            android:textSize="16sp"
+            app:autoSizeMaxTextSize="16sp"
+            app:autoSizeMinTextSize="11sp"
+            app:autoSizeTextType="uniform" />
 
         <TextView
             android:id="@+id/originalBadge"
@@ -56,21 +63,14 @@
             android:src="@drawable/ic_tune"
             android:visibility="gone" />
 
+        <!-- Umbenennen, Teilen, Löschen: in a menu, so the name has room. -->
         <ImageButton
-            android:id="@+id/btnShare"
+            android:id="@+id/btnMore"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/clip_share"
-            android:src="@drawable/ic_share" />
-
-        <ImageButton
-            android:id="@+id/btnDelete"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/clip_delete"
-            android:src="@drawable/ic_delete" />
+            android:contentDescription="@string/clip_more"
+            android:src="@drawable/ic_more_vert" />
     </LinearLayout>
 
     <FrameLayout
@@ -169,21 +169,20 @@
             android:layout_height="wrap_content"
             android:text="@string/clip_add_region" />
 
-        <HorizontalScrollView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:scrollbars="none">
+        <!-- Sets slow motion where something moves. -->
+        <ImageButton
+            android:id="@+id/btnSuggest"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/clip_suggest"
+            android:src="@drawable/ic_auto_fix" />
 
-            <com.google.android.material.chip.ChipGroup
-                android:id="@+id/factorGroup"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                app:selectionRequired="true"
-                app:singleLine="true"
-                app:singleSelection="true" />
-        </HorizontalScrollView>
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
 
         <ImageButton
             android:id="@+id/btnRemoveRegion"
@@ -194,6 +193,26 @@
             android:src="@drawable/ic_delete"
             android:visibility="invisible" />
     </LinearLayout>
+
+    <!-- How fast the region in hand runs: the slow motions, then the time lapses. Slides when they do not fit. -->
+    <HorizontalScrollView
+        android:id="@+id/speedRow"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:clipToPadding="false"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:scrollbars="none">
+
+        <com.google.android.material.chip.ChipGroup
+            android:id="@+id/factorGroup"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:visibility="invisible"
+            app:selectionRequired="true"
+            app:singleLine="true"
+            app:singleSelection="true" />
+    </HorizontalScrollView>
 
     <FrameLayout
         android:layout_width="match_parent"

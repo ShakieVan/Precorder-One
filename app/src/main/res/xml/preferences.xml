@@ -40,6 +40,15 @@
             app:useSimpleSummaryProvider="true" />
 
         <ListPreference
+            app:defaultValue="1"
+            app:entries="@array/time_lapse_entries"
+            app:entryValues="@array/time_lapse_values"
+            app:iconSpaceReserved="false"
+            app:key="time_lapse"
+            app:title="@string/pref_time_lapse_title"
+            app:useSimpleSummaryProvider="true" />
+
+        <ListPreference
             app:defaultValue="16:9"
             app:entries="@array/aspect_entries"
             app:entryValues="@array/aspect_values"
@@ -49,7 +58,7 @@
             app:useSimpleSummaryProvider="true" />
 
         <SwitchPreferenceCompat
-            app:defaultValue="false"
+            app:defaultValue="true"
             app:iconSpaceReserved="false"
             app:key="record_audio"
             app:summary="@string/pref_audio_summary"
@@ -140,6 +149,14 @@
             app:key="keep_original"
             app:summary="@string/pref_keep_original_summary"
             app:title="@string/pref_keep_original_title" />
+
+        <!-- Without an original the finished clip is all there is: then this is on and cannot be changed. -->
+        <SwitchPreferenceCompat
+            app:defaultValue="true"
+            app:iconSpaceReserved="false"
+            app:key="auto_result"
+            app:summary="@string/pref_auto_result_summary"
+            app:title="@string/pref_auto_result_title" />
     </PreferenceCategory>
 
     <PreferenceCategory

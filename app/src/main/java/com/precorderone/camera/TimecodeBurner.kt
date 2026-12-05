@@ -58,10 +58,14 @@ internal class BurnPlan(
     val speedCorner: Corner get() = if (timecode == Corner.TOP_RIGHT) Corner.TOP_LEFT else Corner.TOP_RIGHT
 
     companion object {
-        /** A clip stretched by [timeScale] from start to end, with [overlay]'s label on every picture. */
-        fun constant(overlay: ClipOverlay, timeScale: Double) = BurnPlan(
+        /**
+         * A clip stretched by [timeScale] from start to end (below 1: a time lapse), with [overlay]'s label on every
+         * picture; [minFrameGapUs] as above, for a time lapse that brings more pictures than the clip is to show.
+         */
+        fun constant(overlay: ClipOverlay, timeScale: Double, minFrameGapUs: Long = 0L) = BurnPlan(
             timecode = overlay.timecode,
             labels = listOfNotNull(overlay.speedLabel),
+            minFrameGapUs = minFrameGapUs,
             playbackUs = { clipUs -> (clipUs * timeScale).toLong() },
             labelAt = { if (overlay.speedLabel != null) 0 else -1 }
         )

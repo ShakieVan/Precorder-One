@@ -1,0 +1,4 @@
+<resources>
+    <!-- A row of the file list in "Ergebnis speichern". -->
+    <dimen name="file_row_height">44dp</dimen>
+</resources>

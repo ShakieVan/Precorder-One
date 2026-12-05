@@ -6,8 +6,11 @@ Android app for continuous ring-buffer recording in RAM.
 - Trigger by button or optionally volume-down.
 - On trigger, the latest 5 to 60 s of the ring buffer are saved as MP4, optionally with the running time and a
   slow-motion/time-lapse label burnt in.
-- Beside each clip its original is kept; in the app's own gallery the slow motion can be set anew region by region,
-  the clip cut, and the finished clip made again. Sound is slowed down with the pictures.
+- Beside each clip its original is kept; in the app's own gallery slow motion and time lapse can be set anew region
+  by region, the clip cut, and the finished clip made again under a name of its own. Sound is slowed down or sped up
+  with the pictures.
+- The gallery shows the clips as a grid or as a list with their file names, and renames, shares and deletes them,
+  several at once.
 - Config for camera, FPS, torch, and storage location.
 
 ## Current status
@@ -68,26 +71,45 @@ Keep the keystore and `key.properties` backed up. Without the same key, installe
 ## Originals, editor and sound (export only)
 
 - With "Original mitspeichern" (on by default) a save writes two ordinary videos into the same folder:
-  `precorder_<millis>.mp4`, the finished clip (slow motion from start to end, overlay burnt in), and
-  `precorder_<millis>_Original.mp4`, every picture at the speed it was recorded at, with its sound and nothing burnt
-  in. A time lapse is saved without an original.
+  `yyMMdd_HHmm_Precorder.mp4`, the finished clip (slow motion or time lapse from start to end, overlay burnt in), and
+  `yyMMdd_HHmm_Precorder_Original.mp4`, every picture at the speed it was recorded at, with its sound and nothing
+  burnt in. `ClipNames` makes the names: a second clip of the same minute gets `_2`, an original always ends with
+  `_Original` and a finished clip never does, whatever is typed when one is renamed. Clips of the first versions
+  (`precorder_<millis>`) are still listed.
+- "Ergebnis automatisch erzeugen" below it decides whether the finished clip is made right away. Without an original
+  it is on and locked; switching the original on switches it off (only the original is saved, the editor makes the
+  result), and from there it can be switched on again.
+- Time lapse is a setting of its own (Aus, 2×, 4×) at every frame rate, and saved with an original like any clip.
+  `PrecorderSettings.timeScale` is what a clip is played at: `1 / timeLapse`, or record fps over playback fps.
 - An original is marked by a `uuid` box at the end of its file (`OriginalTag`) that carries its `ClipNotes` as JSON:
-  record fps, slow-motion regions, cuts, the name of the clip made from it and the edit that clip shows. Other apps
-  skip the box. Where a folder does not let the app write into the file, the notes go into the app's own files.
-- The editor (`ClipActivity` on an original) changes nothing but these notes ("Speichern"). "Ergebnis speichern"
-  lets `ClipRenderer` make the finished clip anew in place of the old one. Nothing is ever cut out of an original.
-- Sound in slow motion: `SlowSoundTrack` unpacks the original's AAC, `audio.SlowSoundRenderer` stretches it (pitch
-  kept: a phase vocoder in three ranges of pitches that lets bangs pass sharp and in place; or played slower and
-  lower, like a tape) and packs it again. That takes about as long as burning the overlay in, so it runs on a thread
-  of its own beside `TimecodeBurner`, and `ClipMuxer.copy` puts the two together.
+  record fps, the frame rate of the result, regions (`SlowRegion.factor` above 1 is slow motion, below 1 time
+  lapse), cuts, the name of the clip made from it and the edit that clip shows. Other apps skip the box. Where a
+  folder does not let the app write into the file, the notes go into the app's own files.
+- The editor (`ClipActivity` on an original) changes nothing but these notes ("Speichern"). "Ergebnis speichern" asks
+  for a file name (`ClipNameDialog`: the name used last, or one picked from the list of finished clips, which is then
+  written over) and lets `ClipRenderer` make the finished clip. Nothing is ever cut out of an original.
+- The wand in the editor proposes regions: `MotionFinder` decodes the original small and measures how much changes
+  from picture to picture, `MotionRegions` picks the stretches in which clearly more moves than in the rest of the
+  clip. Movement that fills most of a clip is its usual level and proposes nothing.
+- Sound in slow motion and time lapse: `SlowSoundTrack` unpacks the original's AAC, `audio.SlowSoundRenderer`
+  stretches or squeezes it (pitch kept: a phase vocoder in three ranges of pitches that lets bangs pass sharp and in
+  place; or played slower and lower, faster and higher, like a tape) and packs it again. That takes about as long as
+  burning the overlay in, so it runs on a thread of its own beside `TimecodeBurner`, and `ClipMuxer.copy` puts the
+  two together.
 - The AAC encoder and decoder together deliver sound late by their run-up (`SoundCodec.delaySamples`, measured on the
   phone, 2048 samples on a Galaxy S21). It is taken out wherever sound is written: a slow motion would multiply it.
 
 ## Tests
 
-- `gradlew testDebugUnitTest`: ring buffer, timecode and overlay layout, speed plans, the mark of an original and the
-  sound stretcher (pitch, place and sharpness of bangs, noise that must not repeat itself), on the PC.
+- `gradlew testDebugUnitTest`: ring buffer, timecode and overlay layout, speed plans, file names, the mark of an
+  original, the search for movement and the sound stretcher (pitch, place and sharpness of bangs, noise that must not
+  repeat itself, slow motion and time lapse), on the PC.
 - `gradlew connectedDebugAndroidTest` (set `ANDROID_SERIAL` to pick one phone): real codecs, the timecode burner, the
   settings screens, the editor, sound that has to stay with the pictures (`SlowSoundTrackTest`) and `LiveCaptureTest`,
   which records and saves clips with the real camera. The tests ask for the
   activities to be shown above the lock screen themselves, so a locked test phone is enough.
+- `connectedDebugAndroidTest` uninstalls the app when it is done, and with it the app's settings. On a phone where
+  the app is in use, build with `gradlew assembleDebug assembleDebugAndroidTest`, install both APKs with
+  `adb install -r` and start the tests with `adb shell am instrument -w -e class <classes>
+  com.precorderone.debug.test/androidx.test.runner.AndroidJUnitRunner`. The tests put the settings they change back
+  (`KeptSettings`) and remove the clips they make.

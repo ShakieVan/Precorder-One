@@ -8,3 +8,6 @@ local.properties
 key.properties
 *.jks
 *.keystore
+
+# Work folders of Claude sessions
+.claude/
