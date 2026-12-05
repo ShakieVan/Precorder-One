@@ -6,11 +6,13 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Stretches one range of pitches of a recording in time without changing the pitch: a phase vocoder.
+ * Stretches or squeezes one range of pitches of a recording in time without changing the pitch: a phase vocoder.
  *
- * The sound is cut into overlapping frames, a few hundredths of a second each. The frames are taken from the
- * recording close together and put into the stretched sound further apart ([map] says from where). So that they join
- * without clicks or a hollow sound, each pitch in a frame gets the phase it would have reached by then:
+ * The sound is cut into overlapping frames, a few hundredths of a second each. For a slow motion the frames are taken
+ * from the recording close together and put into the stretched sound further apart ([map] says from where); for a
+ * time lapse they are taken further apart than they are put together, so nothing is heard twice and what lies
+ * between two of them is left out. So that they join without clicks or a hollow sound, each pitch in a frame gets the
+ * phase it would have reached by then:
  *  - a pitch that was already loud in the frame before turns on by its own frequency, measured in the frame itself;
  *  - the pitches next to a loud one keep the phase they had relative to it in the recording, so a tone that spreads
  *    over several bins stays one tone. Loud pitches are served first (after Průša and Holighaus, "Phase Vocoder Done
@@ -271,8 +273,13 @@ internal class BandVocoder(
     /** Builds the frame's new spectrum: tones with their direction, noise with a random one. */
     private fun mix(bang: Boolean, center: Int, stretch: Double) {
         clearSpectrum()
-        // Hardly stretched, noise still sounds like noise without help.
-        val needed = ((stretch - NOISE_FROM_STRETCH) / (NOISE_FULL_STRETCH - NOISE_FROM_STRETCH)).coerceIn(0.0, 1.0)
+        // Hardly stretched, noise still sounds like noise without help. Squeezed, it does not whistle, but its frames
+        // no longer fit each other and it gets softer; made anew it keeps its loudness.
+        val needed = if (stretch >= 1.0) {
+            ((stretch - NOISE_FROM_STRETCH) / (NOISE_FULL_STRETCH - NOISE_FROM_STRETCH)).coerceIn(0.0, 1.0)
+        } else {
+            ((NOISE_FROM_SQUEEZE - stretch) / (NOISE_FROM_SQUEEZE - NOISE_FULL_SQUEEZE)).coerceIn(0.0, 1.0)
+        }
         val noiseFrame = if (noise != null && needed > 0.0) noise.frameAt(center) else -1
         for (bin in lowest..highest) {
             val level = size[bin] * gain[bin]
@@ -393,6 +400,10 @@ internal class BandVocoder(
         /** Noise is made anew from this stretch on, and fully from the second value on. */
         const val NOISE_FROM_STRETCH = 1.25
         const val NOISE_FULL_STRETCH = 2.0
+
+        /** The same for a time lapse: from this stretch down, and fully from the second value down. */
+        const val NOISE_FROM_SQUEEZE = 0.8
+        const val NOISE_FULL_SQUEEZE = 0.5
 
         /**
          * A frame of noise made with random phases is spread over the whole transform, twice the window, and frames

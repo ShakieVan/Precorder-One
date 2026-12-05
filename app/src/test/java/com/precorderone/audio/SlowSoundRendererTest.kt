@@ -229,8 +229,10 @@ class SlowSoundRendererTest {
             assertEquals(0, calls)
             // A part without length is left out.
             assertEquals(2_000, SoundChecks.render(x, rate, listOf(SoundSegment(100, 100, 4.0), SoundSegment(100, 600, 4.0)), mode).size)
-            // Faster than recorded is not what this is for: such a part plays as recorded.
-            assertArrayEquals(x.copyOfRange(0, 1_000), SoundChecks.render(x, rate, listOf(SoundSegment(0, 1_000, 0.5)), mode), 0f)
+            // Faster than recorded is a time lapse (see TimeLapseSoundTest); a factor that is no speed plays as recorded.
+            assertEquals(500, SoundChecks.render(x, rate, listOf(SoundSegment(0, 1_000, 0.5)), mode).size)
+            assertArrayEquals(x.copyOfRange(0, 1_000), SoundChecks.render(x, rate, listOf(SoundSegment(0, 1_000, 0.0)), mode), 0f)
+            assertArrayEquals(x.copyOfRange(0, 1_000), SoundChecks.render(x, rate, listOf(SoundSegment(0, 1_000, -4.0)), mode), 0f)
             // A slow motion of a few samples between long parts.
             val tiny = listOf(SoundSegment(0, 10_000, 1.0), SoundSegment(10_000, 10_010, 8.0), SoundSegment(10_010, 20_000, 1.0))
             assertEquals(20_070, SoundChecks.render(x, rate, tiny, mode).size)

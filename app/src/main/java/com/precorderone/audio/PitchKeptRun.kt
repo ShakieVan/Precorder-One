@@ -14,8 +14,9 @@ internal class StretchOptions(
 )
 
 /**
- * The sound of one run of segments with the pitch kept: slow motion with, at most, short stretches at the recording's
- * speed in between. Before and behind the run the sound runs on as recorded, so it can be joined to what comes there.
+ * The sound of one run of segments with the pitch kept: slow motion and time lapse with, at most, short stretches at
+ * the recording's speed in between. Before and behind the run the sound runs on as recorded, so it can be joined to
+ * what comes there.
  *
  * Three [BandVocoder]s share the work. The deepest pitches get a very long window, which tells the lines of a mains
  * hum apart (they lie 50 Hz from each other); the middle gets a long one; high pitches get a short one, which keeps
@@ -80,7 +81,10 @@ internal class PitchKeptRun(
         /** A bang is found to within about a thousandth of a second; this much is left alone to either side of its zone. */
         private const val GUARD_MS = 2
 
-        /** A bang right at the border of a slow-motion region may be heard this much off its place, see [WarpMap.build]. */
+        /**
+         * A bang right at the border of a slow-motion or time-lapse region may be heard this much off its place, see
+         * [WarpMap.build].
+         */
         private const val MAX_SHIFT_MS = 12
 
         fun longWindow(sampleRate: Int): Int = Fft.powerOfTwoNear(sampleRate * LONG_WINDOW_SECONDS, 64)
