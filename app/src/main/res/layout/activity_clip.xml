@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The phone held upright: the picture above, the timeline and its buttons below. Held in landscape: layout-land. -->
+<!--
+    The phone held upright: the picture above, the timeline and its buttons below. That is how a picture that lies is
+    shown; for one that stands up, the two bars move onto the picture (ClipActivity.layBarsOnPicture), which then has
+    all the room above the timeline. Held in landscape: layout-land.
+-->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -36,6 +40,8 @@
             android:ellipsize="end"
             android:gravity="center_vertical"
             android:maxLines="1"
+            android:shadowColor="@android:color/black"
+            android:shadowRadius="4"
             android:textColor="@android:color/white"
             android:textSize="16sp"
             app:autoSizeMaxTextSize="16sp"
@@ -91,68 +97,75 @@
         </FrameLayout>
     </LinearLayout>
 
+    <!-- The room of the picture. The two bars come in here, on top of it, when the picture stands up. -->
     <FrameLayout
-        android:id="@+id/videoFrame"
+        android:id="@+id/stage"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- As large as the picture, so what lies on it keeps to the picture's corners and not to the black around it. -->
         <FrameLayout
-            android:id="@+id/pictureFrame"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center">
-
-            <com.precorderone.ui.AspectFitSurfaceView
-                android:id="@+id/video"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent" />
-
-            <!-- What the finished clip gets burnt in, shown where it will be. -->
-            <com.precorderone.ui.OverlayPreviewView
-                android:id="@+id/overlayPreview"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:visibility="gone" />
-        </FrameLayout>
-
-        <ImageView
-            android:id="@+id/playIcon"
-            android:layout_width="72dp"
-            android:layout_height="72dp"
-            android:layout_gravity="center"
-            android:background="@drawable/bg_icon_button"
-            android:contentDescription="@string/clip_play"
-            android:padding="16dp"
-            android:src="@drawable/ic_play" />
-
-        <LinearLayout
-            android:id="@+id/renderPanel"
+            android:id="@+id/videoFrame"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="@color/scrim"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:padding="32dp"
-            android:visibility="gone">
+            android:layout_height="match_parent">
 
-            <TextView
-                android:id="@+id/renderText"
+            <!-- As large as the picture, so what lies on it keeps to the picture's corners and not to the black around it. -->
+            <FrameLayout
+                android:id="@+id/pictureFrame"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textColor="@android:color/white"
-                android:textSize="16sp" />
+                android:layout_gravity="center">
 
-            <com.google.android.material.progressindicator.LinearProgressIndicator
-                android:id="@+id/renderProgress"
+                <com.precorderone.ui.AspectFitSurfaceView
+                    android:id="@+id/video"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <!-- What the finished clip gets burnt in, shown where it will be. -->
+                <com.precorderone.ui.OverlayPreviewView
+                    android:id="@+id/overlayPreview"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+            </FrameLayout>
+
+            <ImageView
+                android:id="@+id/playIcon"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_icon_button"
+                android:contentDescription="@string/clip_play"
+                android:padding="16dp"
+                android:src="@drawable/ic_play" />
+
+            <LinearLayout
+                android:id="@+id/renderPanel"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:max="100" />
-        </LinearLayout>
+                android:layout_height="match_parent"
+                android:background="@color/scrim"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="32dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/renderText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:textColor="@android:color/white"
+                    android:textSize="16sp" />
+
+                <com.google.android.material.progressindicator.LinearProgressIndicator
+                    android:id="@+id/renderProgress"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:max="100" />
+            </LinearLayout>
+        </FrameLayout>
     </FrameLayout>
 
     <TextView
@@ -171,83 +184,93 @@
         android:layout_height="100dp"
         android:layout_marginTop="4dp" />
 
-    <!-- An original: a new region, the wand, what there is to save, the bin for the region in hand. A finished clip: the way to its original. -->
+    <!-- The buttons below the timeline, as one bar: it moves onto the picture when that stands up. -->
     <LinearLayout
-        android:id="@+id/editRow"
+        android:id="@+id/lowerBar"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="4dp">
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnEditOriginal"
-            style="@style/Widget.Material3.Button"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/clip_edit_original"
-            android:visibility="gone"
-            app:icon="@drawable/ic_edit" />
+        <!-- An original: a new region, the wand, what there is to save, the bin for the region in hand. A finished clip: the way to its original. -->
+        <LinearLayout
+            android:id="@+id/editRow"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="4dp">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnAddRegion"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/clip_add_region" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnEditOriginal"
+                style="@style/Widget.Material3.Button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/clip_edit_original"
+                android:visibility="gone"
+                app:icon="@drawable/ic_edit" />
 
-        <!-- Sets slow motion where something moves. -->
-        <ImageButton
-            android:id="@+id/btnSuggest"
-            android:layout_width="48dp"
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnAddRegion"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/clip_add_region" />
+
+            <!-- Sets slow motion where something moves. -->
+            <ImageButton
+                android:id="@+id/btnSuggest"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="4dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/clip_suggest"
+                android:src="@drawable/ic_auto_fix" />
+
+            <!-- "Geändert", "Ergebnis nicht aktuell", "Kein Ergebnis"; empty when the finished clip shows the edit. -->
+            <TextView
+                android:id="@+id/stateText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="end"
+                android:maxLines="1"
+                android:shadowColor="@android:color/black"
+                android:shadowRadius="4"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
+
+            <ImageButton
+                android:id="@+id/btnRemoveRegion"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/clip_remove_region"
+                android:src="@drawable/ic_delete"
+                android:visibility="invisible" />
+        </LinearLayout>
+
+        <!-- How fast the region in hand runs: the slow motions, then the time lapses. Slides when they do not fit. -->
+        <HorizontalScrollView
+            android:id="@+id/speedRow"
+            android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/clip_suggest"
-            android:src="@drawable/ic_auto_fix" />
+            android:layout_marginBottom="8dp"
+            android:clipToPadding="false"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:scrollbars="none">
 
-        <!-- "Geändert", "Ergebnis nicht aktuell", "Kein Ergebnis"; empty when the finished clip shows the edit. -->
-        <TextView
-            android:id="@+id/stateText"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:gravity="end"
-            android:maxLines="1"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
-
-        <ImageButton
-            android:id="@+id/btnRemoveRegion"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/clip_remove_region"
-            android:src="@drawable/ic_delete"
-            android:visibility="invisible" />
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/factorGroup"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:selectionRequired="true"
+                app:singleLine="true"
+                app:singleSelection="true" />
+        </HorizontalScrollView>
     </LinearLayout>
-
-    <!-- How fast the region in hand runs: the slow motions, then the time lapses. Slides when they do not fit. -->
-    <HorizontalScrollView
-        android:id="@+id/speedRow"
-        android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginBottom="8dp"
-        android:clipToPadding="false"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:scrollbars="none">
-
-        <com.google.android.material.chip.ChipGroup
-            android:id="@+id/factorGroup"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            app:selectionRequired="true"
-            app:singleLine="true"
-            app:singleSelection="true" />
-    </HorizontalScrollView>
 </LinearLayout>

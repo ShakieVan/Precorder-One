@@ -6,6 +6,9 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
@@ -43,6 +46,7 @@ import com.precorderone.camera.SlowRegion
 import com.precorderone.ui.ClipActivity
 import com.precorderone.ui.GalleryActivity
 import com.precorderone.ui.TimelineView
+import com.precorderone.ui.TimelineWindow
 import org.hamcrest.Matchers.allOf
 import org.hamcrest.Matchers.containsString
 import org.hamcrest.Matchers.not
@@ -60,6 +64,9 @@ import java.io.File
  * and makes the finished clip (both from the menu, where the help is as well), the ends can be cut, a region can be a
  * time lapse, the finished clip gets the frame rate that is chosen, and the original can be renamed. Turned to
  * landscape, the same editor has its timeline beside the picture, from top to bottom, and its bars on the picture.
+ *
+ * And a clip filmed upright: held upright, its bars lie on the picture as well, which so has the room above the
+ * timeline. Its timeline is pulled open with two fingers, as that of any clip can be.
  */
 @RunWith(AndroidJUnit4::class)
 class EditorUiTest {
@@ -67,6 +74,109 @@ class EditorUiTest {
 
     @Test
     fun originalIsMarkedRenderedListedEditedAndCut(): Unit = KeptSettings.restoringAfter { editing() }
+
+    @Test
+    fun uprightClipHasTheScreenAndItsTimelinePullsOpen(): Unit = KeptSettings.restoringAfter { upright() }
+
+    private fun upright() {
+        // Four seconds at 30 fps, higher than wide, as an original without regions.
+        val source = ExportTestSupport.sourceClip(fps = 30, frameCount = 120, width = 360, height = 640)
+        val original = ExportTestSupport.newClip("upright", ClipLibrary.ORIGINAL_SUFFIX)
+        context.contentResolver.openOutputStream(original)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
+        source.delete()
+        val name = ClipLibrary.nameOf(context, original)!!
+        try {
+            assertTrue(ClipStore.saveNotes(context, original, name, ClipNotes(30, emptyList())))
+            LockedPhone.showingActivities {
+                ActivityScenario.launch<ClipActivity>(Intent(context, ClipActivity::class.java).setData(original)).use { scenario ->
+                    turn(scenario, landscape = false)
+                    // The bars lie on the picture, which so is nearly as wide as the screen.
+                    assertEquals(R.id.stage, parentOf(scenario, R.id.topBar))
+                    assertEquals(R.id.stage, parentOf(scenario, R.id.lowerBar))
+                    var pictureWidth = 0
+                    var stageWidth = 0
+                    scenario.onActivity {
+                        pictureWidth = it.findViewById<View>(R.id.video).width
+                        stageWidth = it.findViewById<View>(R.id.stage).width
+                    }
+                    assertTrue("picture $pictureWidth wide in a room of $stageWidth", pictureWidth > stageWidth * 0.85)
+                    // The clip plays: the bars have stepped aside, the timeline below the picture stays.
+                    SystemClock.sleep(2500)
+                    onView(withId(R.id.topBar)).check(matches(not(isDisplayed())))
+                    onView(withId(R.id.btnAddRegion)).check(matches(not(isDisplayed())))
+                    onView(withId(R.id.timeline)).check(matches(isDisplayed()))
+                    LockedPhone.screenshot("upright_playing")
+                    standStill(scenario)
+                    eventually { onView(withId(R.id.btnAddRegion)).check(matches(isDisplayed())) }
+                    SystemClock.sleep(400)
+                    LockedPhone.screenshot("upright")
+
+                    // The line to the middle of the clip. Then two fingers around it, which part to twice as far: the
+                    // strip shows half of the clip, two seconds, with the middle still between the fingers.
+                    val lengthUs = timeline(scenario) { it.durationUs }
+                    assertEquals(4_000_000.0, lengthUs.toDouble(), 60_000.0)
+                    onView(withId(R.id.timeline)).perform(touchTimeline(0.5f, 0.5f))
+                    SystemClock.sleep(500)
+                    assertEquals(2_000_000.0, timeline(scenario) { it.playheadUs }.toDouble(), 50_000.0)
+                    assertEquals(TimelineWindow(0L, lengthUs), timeline(scenario) { it.window })
+                    pinch(scenario, 0.4f, 0.6f, 0.3f, 0.7f)
+                    val open = timeline(scenario) { it.window }
+                    assertEquals(lengthUs / 2.0, open.spanUs.toDouble(), 20_000.0)
+                    assertEquals(lengthUs / 4.0, open.startUs.toDouble(), 20_000.0)
+                    // The first of the two fingers moved the line when it came down; it is back where it was.
+                    SystemClock.sleep(700)
+                    assertEquals(2_000_000.0, timeline(scenario) { it.playheadUs }.toDouble(), 50_000.0)
+
+                    // A new region is a fifth of what the strip shows, around the line.
+                    onView(withId(R.id.btnAddRegion)).perform(click())
+                    val added = timelineRegions(scenario).single()
+                    assertEquals(open.spanUs / 5, added.lengthUs)
+                    assertEquals(2_000_000.0 - open.spanUs / 10, added.startUs.toDouble(), 50_000.0)
+                    // Its end handle goes where the finger points to in what the strip shows: to eight tenths of it.
+                    onView(withId(R.id.timeline)).perform(touchTimeline((added.endUs - open.startUs).toFloat() / open.spanUs, 0.8f))
+                    val dragged = timelineRegions(scenario).single()
+                    assertEquals(added.startUs, dragged.startUs)
+                    assertEquals(open.startUs + open.spanUs * 0.8, dragged.endUs.toDouble(), 15_000.0)
+                    assertEquals(open, timeline(scenario) { it.window })
+                    SystemClock.sleep(500)
+                    LockedPhone.screenshot("upright_pulled_open")
+
+                    // Dragged on to the end of the strip and held there, the strip moves along under the handle: the
+                    // region then ends beyond what the strip showed, still under the finger.
+                    dragAndHold(scenario, 0.8f, 0.99f, holdMs = 500)
+                    val along = timeline(scenario) { it.window }
+                    val reaching = timelineRegions(scenario).single()
+                    assertEquals(open.spanUs, along.spanUs)
+                    assertTrue("the strip did not move along: $along", along.startUs > open.startUs + 150_000L)
+                    assertTrue("the region ends at ${reaching.endUs}", reaching.endUs > open.endUs)
+                    assertEquals(along.startUs + along.spanUs * 0.99, reaching.endUs.toDouble(), 20_000.0)
+                    assertEquals(added.startUs, reaching.startUs)
+                    SystemClock.sleep(500)
+                    LockedPhone.screenshot("upright_moved_along")
+
+                    // Turned to landscape, the strip shows the same part of the clip, and the picture stands in the
+                    // middle with the bars on it.
+                    turn(scenario, landscape = true)
+                    assertEquals(along, timeline(scenario) { it.window })
+                    assertEquals(listOf(reaching), timelineRegions(scenario))
+                    standStill(scenario)
+                    eventually { onView(withId(R.id.btnAddRegion)).check(matches(isDisplayed())) }
+                    SystemClock.sleep(400)
+                    LockedPhone.screenshot("upright_landscape")
+                    // Two fingers that come together: the whole clip again, also where the strip stands up.
+                    pinch(scenario, 0.2f, 0.8f, 0.45f, 0.55f)
+                    assertEquals(TimelineWindow(0L, lengthUs), timeline(scenario) { it.window })
+                    assertEquals(listOf(reaching), timelineRegions(scenario))
+                    SystemClock.sleep(400)
+                    LockedPhone.screenshot("upright_landscape_whole")
+                    turn(scenario, landscape = false)
+                    assertEquals(R.id.stage, parentOf(scenario, R.id.topBar))
+                }
+            }
+        } finally {
+            ClipLibrary.delete(context, ClipItem(name, original, 0L, null))
+        }
+    }
 
     private fun editing() {
         // The gallery as pictures, whichever way it was left on this phone; that is put back afterwards.
@@ -165,6 +275,13 @@ class EditorUiTest {
                 ActivityScenario.launch<ClipActivity>(Intent(context, ClipActivity::class.java).setData(original)).use { scenario ->
                     // Upright, whichever way the clip before it was held.
                     turn(scenario, landscape = false)
+                    // A picture that lies keeps its bars beside it, and they stay while the clip plays.
+                    SystemClock.sleep(1500)
+                    assertEquals(R.id.lowerBar, parentOf(scenario, R.id.editRow))
+                    assertTrue("bars on a picture that lies", parentOf(scenario, R.id.topBar) != R.id.stage)
+                    assertTrue("bars on a picture that lies", parentOf(scenario, R.id.lowerBar) != R.id.stage)
+                    onView(withId(R.id.topBar)).check(matches(isDisplayed()))
+                    onView(withId(R.id.btnAddRegion)).check(matches(isDisplayed()))
                     LockedPhone.screenshot("editor_playing")
                     // Nothing changed yet: nothing to save, and nothing that says so.
                     onView(withId(R.id.moreDot)).check(matches(not(isDisplayed())))
@@ -403,6 +520,80 @@ class EditorUiTest {
         }
         assertTrue("the editor did not turn", waitFor(10_000L) { timeline(scenario) { it.vertical } == landscape })
         SystemClock.sleep(2000)
+    }
+
+    /** The id of what holds view [id] in the editor. */
+    private fun parentOf(scenario: ActivityScenario<ClipActivity>, id: Int): Int {
+        var parent = View.NO_ID
+        scenario.onActivity { parent = (it.findViewById<View>(id).parent as View).id }
+        return parent
+    }
+
+    /**
+     * A touch on the timeline made by hand, where Espresso has no gesture for it: one finger at each of [shares] of
+     * the strip's length, whichever way the strip runs; the last of them is the one a finger coming or going is.
+     */
+    private fun fingers(scenario: ActivityScenario<ClipActivity>, downTime: Long, action: Int, vararg shares: Float) {
+        scenario.onActivity { activity ->
+            val view = activity.findViewById<TimelineView>(R.id.timeline)
+            // The strip is inset by 20 dp at both ends and lies below the lane for the cuts (right of it standing up).
+            val inset = 20 * view.resources.displayMetrics.density
+            val properties = Array(shares.size) { index ->
+                MotionEvent.PointerProperties().apply {
+                    id = index
+                    toolType = MotionEvent.TOOL_TYPE_FINGER
+                }
+            }
+            val places = Array(shares.size) { index ->
+                MotionEvent.PointerCoords().apply {
+                    if (view.vertical) {
+                        x = view.width * 0.66f
+                        y = inset + (view.height - 2 * inset) * shares[index]
+                    } else {
+                        x = inset + (view.width - 2 * inset) * shares[index]
+                        y = view.height * 0.66f
+                    }
+                    pressure = 1f
+                    size = 1f
+                }
+            }
+            val which = if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) {
+                action or ((shares.size - 1) shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+            } else {
+                action
+            }
+            val event = MotionEvent.obtain(
+                downTime, SystemClock.uptimeMillis(), which, shares.size, properties, places, 0, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_TOUCHSCREEN, 0
+            )
+            view.dispatchTouchEvent(event)
+            event.recycle()
+        }
+    }
+
+    /** Two fingers on the strip that go from [fromA] and [fromB] to [toA] and [toB], shares of its length. */
+    private fun pinch(scenario: ActivityScenario<ClipActivity>, fromA: Float, fromB: Float, toA: Float, toB: Float) {
+        val down = SystemClock.uptimeMillis()
+        fingers(scenario, down, MotionEvent.ACTION_DOWN, fromA)
+        fingers(scenario, down, MotionEvent.ACTION_POINTER_DOWN, fromA, fromB)
+        for (step in 1..10) {
+            SystemClock.sleep(20)
+            fingers(scenario, down, MotionEvent.ACTION_MOVE, fromA + (toA - fromA) * step / 10f, fromB + (toB - fromB) * step / 10f)
+        }
+        fingers(scenario, down, MotionEvent.ACTION_POINTER_UP, toA, toB)
+        fingers(scenario, down, MotionEvent.ACTION_UP, toA)
+    }
+
+    /** One finger that comes down on the strip at [from], drags to [to] and stays there for [holdMs] before it leaves. */
+    private fun dragAndHold(scenario: ActivityScenario<ClipActivity>, from: Float, to: Float, holdMs: Long) {
+        val down = SystemClock.uptimeMillis()
+        fingers(scenario, down, MotionEvent.ACTION_DOWN, from)
+        for (step in 1..10) {
+            SystemClock.sleep(20)
+            fingers(scenario, down, MotionEvent.ACTION_MOVE, from + (to - from) * step / 10f)
+        }
+        SystemClock.sleep(holdMs)
+        fingers(scenario, down, MotionEvent.ACTION_UP, to)
     }
 
     /** Stops the clip if it plays: in landscape the bars are on the picture only while it stands. */

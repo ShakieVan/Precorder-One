@@ -95,7 +95,14 @@ Keep the keystore and `key.properties` backed up. Without the same key, installe
   clip from top to bottom, the two axes swapped while it is drawn and touched) and the two bars lie on the picture;
   while the clip plays they step aside, and what will be burnt in shows in their place. Turning the phone puts the
   other layout on the screen (`ClipActivity.showLayout`) without starting the activity over, so an edit and a
-  rendering in progress stay.
+  rendering in progress stay. A picture that stands up gets the two bars on it in the upright layout as well
+  (`ClipActivity.layBarsOnPicture`): with them above and below it, it would be left with two thirds of the screen's
+  width.
+- Two fingers pull the timeline open: the strip then shows a part of the clip (`TimelineWindow`, down to half a
+  second), so a handle can be put to a single picture of a long clip. The fingers also move the strip along, as does
+  a handle dragged to its end and the player that runs out of it; a line below the strip tells which part is in
+  sight. `TimelinePictures` reads the pictures of the strip as it asks for them, exact ones where they lie closer
+  together than the pictures a clip can be entered at.
 - The wand in the editor proposes regions: `MotionFinder` decodes the original small and measures how much changes
   from picture to picture, `MotionRegions` picks the stretches in which clearly more moves than in the rest of the
   clip. Movement that fills most of a clip is its usual level and proposes nothing.
@@ -110,7 +117,8 @@ Keep the keystore and `key.properties` backed up. Without the same key, installe
 ## Tests
 
 - `gradlew testDebugUnitTest`: ring buffer, timecode and overlay layout, speed plans, file names, the mark of an
-  original, the search for movement and the sound stretcher (pitch, place and sharpness of bangs, noise that must not
+  original, the search for movement, the part of a clip a timeline shows when it is pulled open, and the sound
+  stretcher (pitch, place and sharpness of bangs, noise that must not
   repeat itself, slow motion and time lapse), on the PC.
 - `gradlew connectedDebugAndroidTest` (set `ANDROID_SERIAL` to pick one phone): real codecs, the timecode burner, the
   settings screens, the editor, sound that has to stay with the pictures (`SlowSoundTrackTest`) and `LiveCaptureTest`,
