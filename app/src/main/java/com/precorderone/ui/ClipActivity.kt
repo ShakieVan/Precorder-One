@@ -1,13 +1,18 @@
 package com.precorderone.ui
 
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.text.SpannableStringBuilder
 import android.util.Log
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
@@ -15,8 +20,14 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.chip.Chip
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import com.precorderone.R
@@ -49,9 +60,14 @@ import kotlin.math.roundToInt
  *
  * The original itself never changes. "Speichern" writes the edit into its notes, "Ergebnis speichern" also makes the
  * finished clip from it, under a name that is asked for, with the timecode, the note of the speed and the sound as
- * the app's settings say (reachable from here through the button in the bar). The player shows the original and
- * changes its speed inside the regions on the timeline; what will be burnt in lies on the picture, so what is seen is
- * what the finished clip shows.
+ * the app's settings say (reachable from here through the button in the bar). Both are in the menu of the bar, with
+ * the help. The player shows the original and changes its speed inside the regions on the timeline; what will be
+ * burnt in lies on the picture, so what is seen is what the finished clip shows.
+ *
+ * There are two layouts of the same views. Held upright, the picture is above and the timeline with its buttons
+ * below. Held in landscape, the picture takes the height of the screen, the timeline stands beside it and runs from
+ * top to bottom, and the two bars lie on the picture: they step aside while the clip plays. Turning the phone puts
+ * the other layout on the screen, see [showLayout]; the activity itself stays, with all that is edited.
  */
 class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.Listener {
     private lateinit var binding: ActivityClipBinding
@@ -89,7 +105,19 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     /** What the editor is busy with, as the text shown with its progress; 0 while it is not. */
     private var busyText = 0
+    private var busyPercent = 0
     private val busy: Boolean get() = busyText != 0
+
+    /** Whether the phone is held in landscape: the layout with the timeline beside the picture and the bars on it. */
+    private var landscape = false
+
+    /** In landscape: whether the two bars are on the picture, and until when they stay although the clip plays. */
+    private var barsShown = true
+    private var barsUntil = 0L
+
+    /** The pictures of the timeline, once they are read, and the shape of the picture, once the player told it. */
+    private var pictures: List<Bitmap> = emptyList()
+    private var videoAspect = 0f
 
     /** The search for movement, while it runs: it can be given up. */
     private var search: Job? = null
@@ -147,8 +175,6 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         }
         clipUri = uri
         repository = SettingsRepository(this)
-        binding = ActivityClipBinding.inflate(layoutInflater)
-        setContentView(binding.root)
         onBackPressedDispatcher.addCallback(this, backGuard)
 
         val name = ClipLibrary.nameOf(this, uri)
@@ -168,35 +194,51 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             speeds = SpeedPlan.speedsFor(notes.recordFps)
         }
         updatePlan()
-        showName()
+        landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        showLayout(selected = if (regions.size == 1) 0 else -1)
+        loadTimelinePictures()
+    }
 
+    /**
+     * Puts the layout for the way the phone is held on the screen, with everything as it stands and region
+     * [selected] in hand (-1: none). The two layouts hold the same views, placed differently.
+     */
+    private fun showLayout(selected: Int) {
+        binding = ActivityClipBinding.inflate(layoutInflater)
+        setContentView(binding.root)
         val editor = isEditor
+        showName()
         binding.originalBadge.visibility = if (editor) View.VISIBLE else View.GONE
         binding.btnOverlay.visibility = if (editor) View.VISIBLE else View.GONE
         binding.overlayPreview.visibility = if (editor) View.VISIBLE else View.GONE
+        // A finished clip has none of the buttons of the editor; its row only leads to its original.
+        listOf(binding.btnAddRegion, binding.btnSuggest, binding.btnRemoveRegion, binding.speedRow, binding.stateText).forEach {
+            it.visibility = if (editor) View.VISIBLE else View.GONE
+        }
         binding.timeline.listener = this
+        binding.timeline.vertical = landscape
         binding.timeline.editable = editor
         if (!editor) {
-            // Without the lane for the cuts the strip needs less room.
-            binding.timeline.layoutParams = binding.timeline.layoutParams.apply { height = (68 * resources.displayMetrics.density).toInt() }
+            // Without the lane for the cuts the strip needs less room across it.
+            val lane = (32 * resources.displayMetrics.density).toInt()
+            val column = binding.timelineColumn
+            if (column != null) {
+                column.layoutParams = column.layoutParams.apply { width -= lane }
+            } else {
+                binding.timeline.layoutParams = binding.timeline.layoutParams.apply { height -= lane }
+            }
         }
+        binding.timeline.durationUs = durationUs
         binding.timeline.cutStartUs = cutStartUs
         binding.timeline.cutEndUs = cutEndUs
-        binding.editRow.visibility = if (editor) View.VISIBLE else View.GONE
-        binding.speedRow.visibility = if (editor) View.VISIBLE else View.GONE
-        if (editor) {
-            binding.hintRoom.text = usageHint()
-            binding.hintRoom.visibility = View.INVISIBLE
-        }
-        binding.btnSave.visibility = if (editor) View.VISIBLE else View.GONE
-        binding.btnSaveResult.visibility = if (editor) View.VISIBLE else View.GONE
+        binding.timeline.thumbnails = pictures
+        binding.timeline.playheadUs = positionMs * 1000L
+        if (videoAspect > 0f) binding.video.setAspectRatio(videoAspect)
 
         binding.btnBack.setOnClickListener { onBackPressedDispatcher.onBackPressed() }
         binding.title.setOnClickListener { rename() }
         binding.btnOverlay.setOnClickListener { showResultSheet() }
         binding.btnMore.setOnClickListener { showMenu() }
-        binding.btnSave.setOnClickListener { saveEdit() }
-        binding.btnSaveResult.setOnClickListener { saveResult() }
         binding.btnEditOriginal.setOnClickListener {
             originalOfResult?.let { startActivity(Intent(this, ClipActivity::class.java).setData(it.uri)) }
         }
@@ -207,8 +249,90 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         binding.video.holder.addCallback(this)
 
         buildFactorChips()
-        showRegions(selected = if (regions.size == 1) 0 else -1)
-        loadTimelinePictures()
+        applyOverlaySettings()
+        showRegions(selected)
+        if (busy) {
+            binding.renderPanel.visibility = View.VISIBLE
+            setControlsEnabled(false)
+            showProgress(busyText, busyPercent)
+        }
+        showPlayIcon()
+        barsShown = true
+        barsUntil = SystemClock.uptimeMillis() + BARS_STAY_MS
+        showPartner()
+        showSystemBars()
+    }
+
+    /**
+     * The phone was turned: the other layout takes over. The player starts anew on the new picture, where it was;
+     * nothing else starts over.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val turned = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (turned == landscape) return
+        landscape = turned
+        val selected = binding.timeline.selected
+        binding.root.removeCallbacks(ticker)
+        binding.video.holder.removeCallback(this)
+        releasePlayer()
+        touching = false
+        showLayout(selected)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) binding.root.postOnAnimation(ticker)
+    }
+
+    /** In landscape the status bar steps aside, so the picture has the whole height; a swipe from the edge brings it back. */
+    private fun showSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, binding.root)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (landscape) controller.hide(WindowInsetsCompat.Type.statusBars()) else controller.show(WindowInsetsCompat.Type.statusBars())
+    }
+
+    /** Whatever is touched, the bars on the picture stay for a moment. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_UP) keepBars()
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun keepBars() {
+        barsUntil = SystemClock.uptimeMillis() + BARS_STAY_MS
+    }
+
+    /**
+     * Shows the two bars. In landscape, where they lie on the picture, they step aside while [barsShown] is not set;
+     * they are then out of reach as well, so a touch where a button was goes to the picture.
+     */
+    private fun placeBars(animate: Boolean) {
+        val aside = landscape && !barsShown
+        placeBar(binding.topBar, true, aside, animate)
+        // A finished clip without its original has nothing in this row.
+        placeBar(binding.editRow, isEditor || originalOfResult != null, aside, animate)
+        // What will be burnt in has its place in the corners, under the bars: it shows while they are aside.
+        val preview = if (landscape && barsShown) 0f else 1f
+        binding.overlayPreview.animate().cancel()
+        if (animate) binding.overlayPreview.animate().alpha(preview).setDuration(150L) else binding.overlayPreview.alpha = preview
+    }
+
+    private fun placeBar(bar: View, wanted: Boolean, aside: Boolean, animate: Boolean) {
+        bar.animate().cancel()
+        when {
+            !wanted -> bar.visibility = View.GONE
+            !aside -> {
+                bar.visibility = View.VISIBLE
+                if (animate) bar.animate().alpha(1f).setDuration(150L) else bar.alpha = 1f
+            }
+            animate -> bar.animate().alpha(0f).setDuration(300L).withEndAction { bar.visibility = View.INVISIBLE }
+            else -> {
+                bar.alpha = 0f
+                bar.visibility = View.INVISIBLE
+            }
+        }
+    }
+
+    /** The way from a finished clip to its original, once that is found. */
+    private fun showPartner() {
+        binding.btnEditOriginal.visibility = if (originalOfResult != null) View.VISIBLE else View.GONE
+        placeBars(animate = false)
     }
 
     override fun onResume() {
@@ -265,7 +389,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             resultExists = ClipLibrary.resultOf(listed, item) != null
         } else {
             originalOfResult = ClipLibrary.originalOf(listed, item)
-            binding.btnEditOriginal.visibility = if (originalOfResult != null) View.VISIBLE else View.GONE
+            showPartner()
         }
         return listed
     }
@@ -290,7 +414,10 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             mediaPlayer.setDisplay(holder)
             mediaPlayer.isLooping = true
             mediaPlayer.setOnVideoSizeChangedListener { _, width, height ->
-                if (width > 0 && height > 0) binding.video.setAspectRatio(width.toFloat() / height)
+                if (width > 0 && height > 0) {
+                    videoAspect = width.toFloat() / height
+                    binding.video.setAspectRatio(videoAspect)
+                }
             }
             mediaPlayer.setOnSeekCompleteListener {
                 seekRunning = false
@@ -301,7 +428,8 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
                 if (durationUs <= 0L) durationUs = it.duration * 1000L
                 binding.timeline.durationUs = durationUs
                 if (positionMs <= 0 && cutStartUs > 0L) positionMs = (cutStartUs / 1000L).toInt()
-                if (positionMs > 0) seekTo(positionMs)
+                // A clip that does not go on playing shows the picture it stands at.
+                if (positionMs > 0 || !resumePlaying) seekTo(positionMs)
                 if (resumePlaying && !busy) play() else showPlayIcon()
             }
             mediaPlayer.setOnErrorListener { _, what, extra ->
@@ -318,7 +446,10 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
+    override fun surfaceDestroyed(holder: SurfaceHolder) = releasePlayer()
+
+    /** Lets the player go and keeps where it was, and whether it played: the next one goes on from there. */
+    private fun releasePlayer() {
         if (prepared) positionMs = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
         resumePlaying = resumePlaying || playing
         playing = false
@@ -335,6 +466,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         runCatching { mediaPlayer.start() }
         playing = true
         resumePlaying = false
+        keepBars()
         // Speed and volume are set anew on the next tick.
         appliedSpeed = 0f
         appliedVolume = -1f
@@ -367,11 +499,21 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
 
     /** Every picture of the display: where the player is, how fast it has to run there and what lies on the picture. */
     private fun tick() {
+        if (landscape) {
+            // The bars lie on the picture there. While it plays they step aside, a moment after the last touch.
+            val wanted = !playing || touching || busy || SystemClock.uptimeMillis() < barsUntil
+            if (wanted != barsShown) {
+                barsShown = wanted
+                placeBars(animate = true)
+            }
+        }
         val mediaPlayer = player ?: return
         if (!prepared) return
         val clipUs = if (touching) binding.timeline.playheadUs else runCatching { mediaPlayer.currentPosition * 1000L }.getOrDefault(0L)
         if (!touching) binding.timeline.playheadUs = clipUs
-        binding.timeText.text = getString(R.string.clip_time, Timecode.text(clipUs), Timecode.text(durationUs))
+        // Beside the picture there is room for one time below the other.
+        val time = if (landscape) R.string.clip_time_stacked else R.string.clip_time
+        binding.timeText.text = getString(time, Timecode.text(clipUs), Timecode.text(durationUs))
         if (!isEditor) return
 
         val region = regions.firstOrNull { clipUs >= it.startUs && clipUs < it.endUs }
@@ -460,6 +602,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
                     }
                 }.getOrDefault(emptyList<Bitmap>())
             }
+            this@ClipActivity.pictures = pictures
             binding.timeline.thumbnails = pictures
         }
     }
@@ -471,6 +614,13 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             val chip = layoutInflater.inflate(R.layout.item_choice_chip, binding.factorGroup, false) as Chip
             chip.id = View.generateViewId()
             chip.tag = speed
+            if (landscape) {
+                // On the picture a chip that is not chosen needs something behind its writing.
+                chip.chipBackgroundColor = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(MaterialColors.getColor(chip, com.google.android.material.R.attr.colorSecondaryContainer), CHIP_ON_PICTURE)
+                )
+            }
             chip.text = if (speed >= 1.0) {
                 getString(R.string.clip_factor, speed.roundToInt())
             } else {
@@ -492,8 +642,11 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         binding.timeline.regions = regions
         binding.timeline.selected = selected
         val region = regions.getOrNull(selected)
-        binding.factorGroup.visibility = if (region != null) View.VISIBLE else View.INVISIBLE
-        binding.btnRemoveRegion.visibility = if (region != null) View.VISIBLE else View.INVISIBLE
+        if (isEditor) {
+            // The whole row steps aside, not only its chips: in landscape a touch there then goes to the picture.
+            binding.speedRow.visibility = if (region != null) View.VISIBLE else View.INVISIBLE
+            binding.btnRemoveRegion.visibility = if (region != null) View.VISIBLE else View.INVISIBLE
+        }
         if (region != null) {
             for (index in 0 until binding.factorGroup.childCount) {
                 val chip = binding.factorGroup.getChildAt(index) as Chip
@@ -505,30 +658,28 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         updateEditState()
     }
 
-    /** The buttons and the line below the timeline, in line with what is saved and what is not. */
+    /**
+     * What there is to save, in a word beside the buttons and as a dot at the menu, where saving is. What the words
+     * mean, the help says.
+     */
     private fun updateEditState() {
         val notes = saved
         if (notes == null) {
-            binding.hint.setText(if (originalOfResult != null) R.string.clip_result_hint else R.string.clip_no_original)
             backGuard.isEnabled = busy
             return
         }
         val dirty = isDirty
-        binding.btnSave.isEnabled = dirty && !busy
-        binding.btnSaveResult.isEnabled = !busy
         backGuard.isEnabled = dirty || busy
-        binding.hint.text = when {
-            dirty -> getString(R.string.clip_state_dirty)
-            notes.result == null -> getString(R.string.clip_state_never_made)
-            !resultExists -> getString(R.string.clip_state_no_result)
-            !notes.resultIsCurrent -> getString(R.string.clip_state_stale)
-            else -> usageHint()
+        binding.moreDot.visibility = if (dirty) View.VISIBLE else View.GONE
+        val state = when {
+            dirty -> R.string.clip_state_changed
+            notes.result == null || !resultExists -> R.string.clip_result_missing
+            !notes.resultIsCurrent -> R.string.clip_result_stale
+            else -> 0
         }
+        binding.stateText.text = if (state != 0) getString(state) else ""
+        binding.stateText.setTextColor(ContextCompat.getColor(this, if (dirty) R.color.buffer_amber else R.color.text_secondary))
     }
-
-    /** How the editor is used: the longest of the notes below the timeline. */
-    private fun usageHint(): String =
-        if (hasSound) getString(R.string.clip_edit_hint) + " " + getString(R.string.clip_edit_hint_sound) else getString(R.string.clip_edit_hint)
 
     /** Four times slower where the recording has the pictures for it, otherwise as slow as it goes. */
     private fun defaultFactor(): Double = speeds.lastOrNull { it > 1.0 && it <= 4.0 } ?: 2.0
@@ -592,33 +743,68 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
                 // The first place found is what the player shows.
                 binding.timeline.playheadUs = found.first().startUs
                 seekTo((found.first().startUs / 1000L).toInt())
-                Snackbar.make(binding.root, resources.getQuantityString(R.plurals.clip_suggested, found.size, found.size), Snackbar.LENGTH_LONG)
-                    .setAnchorView(binding.saveRow)
-                    .setAction(R.string.clip_undo) {
-                        regions = before
-                        showRegions(-1)
-                    }
-                    .show()
+                note(resources.getQuantityString(R.plurals.clip_suggested, found.size, found.size), R.string.clip_undo) {
+                    regions = before
+                    showRegions(-1)
+                }
             }
         }
     }
 
     // --- Rename, save, share, delete ---
 
+    /** Saving first, for an original; then what can be done with the file, and the help. */
     private fun showMenu() {
         val popup = PopupMenu(this, binding.btnMore)
-        popup.menu.add(0, MENU_RENAME, 0, R.string.clip_rename)
-        popup.menu.add(0, MENU_SHARE, 1, R.string.clip_share)
-        popup.menu.add(0, MENU_DELETE, 2, R.string.clip_delete)
+        val menu = popup.menu
+        if (isEditor) {
+            menu.add(0, MENU_SAVE, 0, R.string.clip_save).isEnabled = isDirty
+            menu.add(0, MENU_SAVE_RESULT, 1, R.string.clip_save_result)
+        }
+        menu.add(0, MENU_RENAME, 2, R.string.clip_rename)
+        menu.add(0, MENU_SHARE, 3, R.string.clip_share)
+        menu.add(0, MENU_DELETE, 4, R.string.clip_delete)
+        menu.add(0, MENU_HELP, 5, R.string.clip_help)
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
+                MENU_SAVE -> saveEdit()
+                MENU_SAVE_RESULT -> saveResult()
                 MENU_RENAME -> rename()
                 MENU_SHARE -> share()
                 MENU_DELETE -> confirmDelete()
+                MENU_HELP -> showHelp()
             }
             true
         }
         popup.show()
+    }
+
+    /** How the editor is used and what its short notes mean; for a finished clip, where it can be edited. */
+    private fun showHelp() {
+        val text = SpannableStringBuilder()
+        if (isEditor) {
+            text.append(getText(R.string.clip_help_editor))
+            if (hasSound) text.append(getText(R.string.clip_help_sound))
+        } else {
+            text.append(getText(if (originalOfResult != null) R.string.clip_result_hint else R.string.clip_no_original))
+            text.append(getText(R.string.clip_help_playing))
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.clip_help)
+            .setMessage(text)
+            .setPositiveButton(R.string.clip_help_close, null)
+            .show()
+    }
+
+    /**
+     * A note at the bottom with one thing to do about it. It keeps above what is touched down there: above the
+     * timeline when the phone is upright, above the lower bar in landscape.
+     */
+    private fun note(text: String, action: Int, onAction: () -> Unit) {
+        Snackbar.make(binding.root, text, Snackbar.LENGTH_LONG)
+            .setAnchorView(if (landscape) binding.editRow else binding.timeText)
+            .setAction(action) { onAction() }
+            .show()
     }
 
     /** A new name for the opened clip. An original keeps its "_Original"; only what stands before it is typed. */
@@ -652,7 +838,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         if (busy) return false
         val done = ClipStore.saveNotes(this, clipUri, name, wanted)
         if (done) saved = wanted
-        // That it is saved, the line below the timeline says.
+        // That it is saved, the note beside the buttons says: it is gone.
         if (!done) Toast.makeText(this, R.string.clip_edit_save_failed, Toast.LENGTH_SHORT).show()
         updateEditState()
         return done
@@ -701,10 +887,9 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
             if (result == null) {
                 Toast.makeText(this@ClipActivity, R.string.saved_failed, Toast.LENGTH_SHORT).show()
             } else {
-                Snackbar.make(binding.root, getString(R.string.clip_result_saved_as, ClipNames.stemOf(result.name)), Snackbar.LENGTH_LONG)
-                    .setAnchorView(binding.saveRow)
-                    .setAction(R.string.saved_open) { startActivity(Intent(this@ClipActivity, ClipActivity::class.java).setData(result.uri)) }
-                    .show()
+                note(getString(R.string.clip_result_saved_as, ClipNames.stemOf(result.name)), R.string.saved_open) {
+                    startActivity(Intent(this@ClipActivity, ClipActivity::class.java).setData(result.uri))
+                }
             }
         }
     }
@@ -722,6 +907,7 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
     /** Progress of what was started with [text]; a late report of something that is over is dropped. */
     private fun showProgress(text: Int, percent: Int) {
         if (busyText != text) return
+        busyPercent = percent
         binding.renderText.text = getString(text, percent.coerceIn(0, 100))
         binding.renderProgress.setProgressCompat(percent.coerceIn(0, 100), true)
     }
@@ -780,6 +966,13 @@ class ClipActivity : AppCompatActivity(), SurfaceHolder.Callback, TimelineView.L
         const val MENU_RENAME = 1
         const val MENU_SHARE = 2
         const val MENU_DELETE = 3
+        const val MENU_SAVE = 4
+        const val MENU_SAVE_RESULT = 5
+        const val MENU_HELP = 6
+
+        /** How long the bars stay on the picture after a touch while the clip plays. */
+        const val BARS_STAY_MS = 2500L
+        const val CHIP_ON_PICTURE = 0x99000000.toInt()
 
         /** The player may land a little before the cut it was sent to. */
         const val CUT_SLACK_US = 150_000L

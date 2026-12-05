@@ -1,10 +1,12 @@
 package com.precorderone
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
+import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
@@ -19,6 +21,7 @@ import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.isEnabled
 import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
@@ -41,6 +44,7 @@ import com.precorderone.ui.ClipActivity
 import com.precorderone.ui.GalleryActivity
 import com.precorderone.ui.TimelineView
 import org.hamcrest.Matchers.allOf
+import org.hamcrest.Matchers.containsString
 import org.hamcrest.Matchers.not
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -53,8 +57,9 @@ import java.io.File
  * The way of a clip through the app's own gallery and the slow-motion editor: an original that carries its mark and
  * its notes in the file, the finished clip made from it, the gallery that lists both (as pictures and as a list, with
  * clips to pick), and the editor: "Speichern" keeps the edit in the original, "Ergebnis speichern" asks for a name
- * and makes the finished clip, the ends can be cut, a region can be a time lapse, the finished clip gets the frame
- * rate that is chosen, and the original can be renamed.
+ * and makes the finished clip (both from the menu, where the help is as well), the ends can be cut, a region can be a
+ * time lapse, the finished clip gets the frame rate that is chosen, and the original can be renamed. Turned to
+ * landscape, the same editor has its timeline beside the picture, from top to bottom, and its bars on the picture.
  */
 @RunWith(AndroidJUnit4::class)
 class EditorUiTest {
@@ -64,6 +69,8 @@ class EditorUiTest {
     fun originalIsMarkedRenderedListedEditedAndCut(): Unit = KeptSettings.restoringAfter { editing() }
 
     private fun editing() {
+        // The gallery as pictures, whichever way it was left on this phone; that is put back afterwards.
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean("gallery_list", false).commit()
         // Three seconds at 60 fps with sound, as an original among the saved clips: one region, half a second four
         // times slower.
         val source = ExportTestSupport.sourceClip(fps = 60, frameCount = 180, toneSeconds = 3)
@@ -134,35 +141,62 @@ class EditorUiTest {
                     onView(withContentDescription(R.string.gallery_as_grid)).perform(click())
                 }
                 // The finished clip only plays, and leads to its original.
-                ActivityScenario.launch<ClipActivity>(Intent(context, ClipActivity::class.java).setData(rendered.uri)).use {
+                ActivityScenario.launch<ClipActivity>(Intent(context, ClipActivity::class.java).setData(rendered.uri)).use { scenario ->
                     SystemClock.sleep(2000)
                     onView(withId(R.id.btnEditOriginal)).check(matches(isDisplayed()))
-                    onView(withId(R.id.btnSaveResult)).check(matches(not(isDisplayed())))
+                    onView(withId(R.id.btnAddRegion)).check(matches(not(isDisplayed())))
                     LockedPhone.screenshot("viewer")
+                    // Its menu has nothing to save, and its help says where the clip can be edited.
+                    onView(withId(R.id.btnMore)).perform(click())
+                    eventually { onView(withText(R.string.clip_help)).inRoot(isPlatformPopup()).check(matches(isDisplayed())) }
+                    onView(withText(R.string.clip_save_result)).check(doesNotExist())
+                    onView(withText(R.string.clip_help)).inRoot(isPlatformPopup()).perform(click())
+                    eventually {
+                        onView(withText(containsString(context.getString(R.string.clip_edit_original)))).inRoot(isDialog()).check(matches(isDisplayed()))
+                    }
+                    onView(withText(R.string.clip_help_close)).inRoot(isDialog()).perform(click())
+                    // In landscape the way to the original is on the picture, while the clip stands.
+                    turn(scenario, landscape = true)
+                    standStill(scenario)
+                    eventually { onView(withId(R.id.btnEditOriginal)).check(matches(isDisplayed())) }
+                    SystemClock.sleep(300)
+                    LockedPhone.screenshot("viewer_landscape")
                 }
                 ActivityScenario.launch<ClipActivity>(Intent(context, ClipActivity::class.java).setData(original)).use { scenario ->
-                    SystemClock.sleep(2000)
+                    // Upright, whichever way the clip before it was held.
+                    turn(scenario, landscape = false)
                     LockedPhone.screenshot("editor_playing")
-                    // Nothing changed yet: nothing to save.
-                    onView(withId(R.id.btnSave)).check(matches(not(isEnabled())))
+                    // Nothing changed yet: nothing to save, and nothing that says so.
+                    onView(withId(R.id.moreDot)).check(matches(not(isDisplayed())))
+                    onView(withId(R.id.stateText)).check(matches(withText("")))
                     // The one region is in hand: its factor can be changed, which is a change to save.
                     onView(withText("2×")).perform(click())
-                    onView(withId(R.id.btnSave)).check(matches(isEnabled()))
+                    onView(withId(R.id.moreDot)).check(matches(isDisplayed()))
+                    onView(withId(R.id.stateText)).check(matches(withText(R.string.clip_state_changed)))
                     LockedPhone.screenshot("editor_changed")
 
+                    // The help is in the menu, with what stood below the timeline before.
+                    pickFromMenu(R.string.clip_help, "editor_menu")
+                    eventually { onView(withText(containsString("Zauberstab"))).inRoot(isDialog()).check(matches(isDisplayed())) }
+                    SystemClock.sleep(300)
+                    LockedPhone.screenshot("editor_help")
+                    onView(withText(R.string.clip_help_close)).inRoot(isDialog()).perform(click())
+
                     // "Speichern" keeps the edit in the original and leaves the finished clip alone.
-                    onView(withId(R.id.btnSave)).perform(click())
+                    pickFromMenu(R.string.clip_save)
                     SystemClock.sleep(500)
                     val kept = ClipStore.notes(context, original, name)!!
                     assertEquals(2.0, kept.regions.single().factor, 0.0)
                     assertTrue("finished clip counts as current", !kept.resultIsCurrent)
                     assertEquals(4_500_000.0, durationUs(rendered.uri).toDouble(), 100_000.0)
-                    onView(withId(R.id.btnSave)).check(matches(not(isEnabled())))
+                    onView(withId(R.id.moreDot)).check(matches(not(isDisplayed())))
+                    // Saved, but the finished clip does not show it yet.
+                    onView(withId(R.id.stateText)).check(matches(withText(R.string.clip_result_stale)))
                     LockedPhone.screenshot("editor_saved")
 
                     // "Ergebnis speichern" asks for the name. The one of the clip there is stands in the field, so the
                     // button says that this clip is written over.
-                    onView(withId(R.id.btnSaveResult)).perform(click())
+                    pickFromMenu(R.string.clip_save_result)
                     eventually { onView(withId(R.id.nameInput)).inRoot(isDialog()).check(matches(withText(stem))) }
                     settle()
                     LockedPhone.screenshot("save_dialog")
@@ -172,15 +206,16 @@ class EditorUiTest {
                     // Half a second twice as slow: 3.5 s.
                     assertEquals(3_500_000.0, durationUs(rendered.uri).toDouble(), 100_000.0)
                     assertEquals(1, ClipLibrary.list(context, null).count { !it.isOriginal && it.name.startsWith(stem) })
+                    onView(withId(R.id.stateText)).check(matches(withText("")))
 
                     // The start of the clip, dragged to the middle of the recording by its grip above the strip.
                     onView(withId(R.id.timeline)).perform(dragCutStart(0f, 0.5f))
                     val cutStartUs = timeline(scenario) { it.cutStartUs }
                     assertEquals(1_500_000.0, cutStartUs.toDouble(), 60_000.0)
-                    onView(withId(R.id.btnSave)).check(matches(isEnabled()))
+                    onView(withId(R.id.moreDot)).check(matches(isDisplayed()))
                     SystemClock.sleep(500)
                     LockedPhone.screenshot("editor_cut")
-                    onView(withId(R.id.btnSaveResult)).perform(click())
+                    pickFromMenu(R.string.clip_save_result)
                     eventually { onView(withText(R.string.clip_overwrite)).inRoot(isDialog()).check(matches(isDisplayed())) }
                     settle()
                     onView(withText(R.string.clip_overwrite)).inRoot(isDialog()).perform(click())
@@ -225,7 +260,7 @@ class EditorUiTest {
 
                     // Saved under a name of its own: a second finished clip beside the first, and the one the
                     // original names from now on.
-                    onView(withId(R.id.btnSaveResult)).perform(click())
+                    pickFromMenu(R.string.clip_save_result)
                     eventually { onView(withId(R.id.nameInput)).inRoot(isDialog()).check(matches(isDisplayed())) }
                     settle()
                     onView(withId(R.id.nameInput)).inRoot(isDialog()).perform(replaceText(otherStem))
@@ -262,6 +297,59 @@ class EditorUiTest {
                     SystemClock.sleep(500)
                     LockedPhone.screenshot("editor_suggested")
 
+                    // Turned to landscape, the editor is the same one: what was edited is still there, the timeline
+                    // stands beside the picture and the bars lie on it.
+                    val upright = timelineRegions(scenario)
+                    val uprightCut = timeline(scenario) { it.cutStartUs }
+                    assertEquals(1, upright.size)
+                    turn(scenario, landscape = true)
+                    assertEquals(upright, timelineRegions(scenario))
+                    assertEquals(uprightCut, timeline(scenario) { it.cutStartUs })
+                    standStill(scenario)
+                    eventually { onView(withId(R.id.topBar)).check(matches(isDisplayed())) }
+                    onView(withId(R.id.btnAddRegion)).check(matches(isDisplayed()))
+                    onView(withId(R.id.moreDot)).check(matches(not(isDisplayed())))
+                    SystemClock.sleep(500)
+                    LockedPhone.screenshot("landscape")
+                    // The clip runs from top to bottom there. The region is touched, which takes it in hand, and
+                    // its end is dragged down to nine tenths of the clip.
+                    val middle = (upright.single().startUs + upright.single().endUs) / 2 / 3_000_000f
+                    onView(withId(R.id.timeline)).perform(touchTimeline(middle, middle, upright = true))
+                    onView(withId(R.id.timeline)).perform(touchTimeline(upright.single().endUs / 3_000_000f, 0.9f, upright = true))
+                    val lowered = timelineRegions(scenario).single()
+                    assertEquals(upright.single().startUs, lowered.startUs)
+                    assertEquals(2_700_000.0, lowered.endUs.toDouble(), 60_000.0)
+                    onView(withId(R.id.moreDot)).check(matches(isDisplayed()))
+                    onView(withId(R.id.stateText)).check(matches(withText(R.string.clip_state_changed)))
+                    // The start of the clip by its grip, which stands left of the strip: up to a quarter of the clip.
+                    onView(withId(R.id.timeline)).perform(dragCutStart(uprightCut / 3_000_000f, 0.25f, upright = true))
+                    assertEquals(750_000.0, timeline(scenario) { it.cutStartUs }.toDouble(), 60_000.0)
+                    // How fast the region runs is chosen in the lower bar.
+                    onView(withText(context.getString(R.string.clip_factor_time_lapse, 4))).perform(scrollTo(), click())
+                    assertEquals(0.25, timelineRegions(scenario).single().factor, 0.0)
+                    SystemClock.sleep(500)
+                    LockedPhone.screenshot("landscape_edited")
+                    // While the clip plays the bars step aside, and with them their buttons; standing, it has them back.
+                    onView(withId(R.id.videoFrame)).perform(click())
+                    SystemClock.sleep(4000)
+                    onView(withId(R.id.topBar)).check(matches(not(isDisplayed())))
+                    onView(withId(R.id.btnAddRegion)).check(matches(not(isDisplayed())))
+                    LockedPhone.screenshot("landscape_playing")
+                    standStill(scenario)
+                    eventually { onView(withId(R.id.btnAddRegion)).check(matches(isDisplayed())) }
+                    // Saved from the menu, as upright.
+                    pickFromMenu(R.string.clip_save, "landscape_menu")
+                    assertTrue("the edit made in landscape was not saved", waitFor(5_000L) {
+                        ClipStore.notes(context, original, name)?.let { it.regions == timelineRegions(scenario) && it.trimStartUs in 690_000L..810_000L } == true
+                    })
+                    onView(withId(R.id.moreDot)).check(matches(not(isDisplayed())))
+                    // And upright again, with what was done in landscape.
+                    turn(scenario, landscape = false)
+                    assertEquals(lowered.copy(factor = 0.25), timelineRegions(scenario).single())
+                    onView(withId(R.id.stateText)).check(matches(withText(R.string.clip_result_stale)))
+                    SystemClock.sleep(500)
+                    LockedPhone.screenshot("editor_upright_again")
+
                     // A tap on the name renames the original: "_Original" stays, whatever is typed.
                     onView(withId(R.id.title)).perform(click())
                     eventually { onView(withId(R.id.nameInput)).inRoot(isDialog()).check(matches(withText(stem))) }
@@ -295,6 +383,33 @@ class EditorUiTest {
                 .forEach { ClipLibrary.delete(context, it) }
             ClipLibrary.delete(context, ClipItem(name, original, 0L, null))
         }
+    }
+
+    /** Picks [item] from the menu behind the three dots; with a [tag] the open menu is kept as a picture. */
+    private fun pickFromMenu(item: Int, tag: String? = null) {
+        onView(withId(R.id.btnMore)).perform(click())
+        eventually { onView(withText(item)).inRoot(isPlatformPopup()).check(matches(isDisplayed())) }
+        if (tag != null) {
+            SystemClock.sleep(300)
+            LockedPhone.screenshot(tag)
+        }
+        onView(withText(item)).inRoot(isPlatformPopup()).perform(click())
+    }
+
+    /** Turns the editor as if the phone were turned, and waits until its other layout is there and the player ready. */
+    private fun turn(scenario: ActivityScenario<ClipActivity>, landscape: Boolean) {
+        scenario.onActivity {
+            it.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        assertTrue("the editor did not turn", waitFor(10_000L) { timeline(scenario) { it.vertical } == landscape })
+        SystemClock.sleep(2000)
+    }
+
+    /** Stops the clip if it plays: in landscape the bars are on the picture only while it stands. */
+    private fun standStill(scenario: ActivityScenario<ClipActivity>) {
+        var playing = false
+        scenario.onActivity { playing = it.findViewById<android.view.View>(R.id.playIcon).visibility != android.view.View.VISIBLE }
+        if (playing) onView(withId(R.id.videoFrame)).perform(click())
     }
 
     private fun isBusy(scenario: ActivityScenario<ClipActivity>): Boolean {
@@ -361,26 +476,37 @@ class EditorUiTest {
         return regions
     }
 
-    /** A finger down at [from] and up at [to], both as a share of the clip's length on the timeline's strip. */
-    private fun touchTimeline(from: Float, to: Float): GeneralSwipeAction {
+    /**
+     * A finger down at [from] and up at [to], both as a share of the clip's length on the timeline's strip. With
+     * [upright] the strip stands up, as it does in landscape: the clip then runs from top to bottom.
+     */
+    private fun touchTimeline(from: Float, to: Float, upright: Boolean = false): GeneralSwipeAction {
         fun at(share: Float) = CoordinatesProvider { view ->
-            // The strip is inset by 20 dp on both sides, see TimelineView.
+            // The strip is inset by 20 dp at both ends, see TimelineView.
             val inset = 20 * view.resources.displayMetrics.density
             val location = IntArray(2).also { view.getLocationOnScreen(it) }
-            // The strip lies below the lane for the cuts, which takes the upper 32 dp.
-            floatArrayOf(location[0] + inset + (view.width - 2 * inset) * share, location[1] + view.height * 0.66f)
+            // The strip lies below the lane for the cuts (right of it when it stands up), which takes 32 dp.
+            if (upright) {
+                floatArrayOf(location[0] + view.width * 0.66f, location[1] + inset + (view.height - 2 * inset) * share)
+            } else {
+                floatArrayOf(location[0] + inset + (view.width - 2 * inset) * share, location[1] + view.height * 0.66f)
+            }
         }
         return GeneralSwipeAction(Swipe.SLOW, at(from), at(to), Press.FINGER)
     }
 
-    /** The grip of the clip's start in the lane above the strip, dragged between two shares of the clip's length. */
-    private fun dragCutStart(from: Float, to: Float): GeneralSwipeAction {
+    /** The grip of the clip's start in the lane beside the strip, dragged between two shares of the clip's length. */
+    private fun dragCutStart(from: Float, to: Float, upright: Boolean = false): GeneralSwipeAction {
         fun at(share: Float) = CoordinatesProvider { view ->
             val density = view.resources.displayMetrics.density
-            // The strip is inset by 20 dp on both sides; the grip is 14 dp wide and stands left of the start.
+            // The strip is inset by 20 dp at both ends; the grip is 14 dp long and stands before the start.
             val inset = 20 * density
             val location = IntArray(2).also { view.getLocationOnScreen(it) }
-            floatArrayOf(location[0] + inset + (view.width - 2 * inset) * share - 7 * density, location[1] + 16 * density)
+            if (upright) {
+                floatArrayOf(location[0] + 16 * density, location[1] + inset + (view.height - 2 * inset) * share - 7 * density)
+            } else {
+                floatArrayOf(location[0] + inset + (view.width - 2 * inset) * share - 7 * density, location[1] + 16 * density)
+            }
         }
         return GeneralSwipeAction(Swipe.SLOW, at(from), at(to), Press.FINGER)
     }

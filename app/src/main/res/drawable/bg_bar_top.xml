@@ -1,0 +1,4 @@
+<!-- Behind the upper bar of the editor where it lies on the picture: dark enough to read the bar, open towards the picture. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient android:angle="270" android:endColor="#00000000" android:startColor="#CC000000" />
+</shape>

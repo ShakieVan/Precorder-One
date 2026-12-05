@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The phone held upright: the picture above, the timeline and its buttons below. Held in landscape: layout-land. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
@@ -7,6 +8,7 @@
     android:orientation="vertical">
 
     <LinearLayout
+        android:id="@+id/topBar"
         android:layout_width="match_parent"
         android:layout_height="56dp"
         android:gravity="center_vertical"
@@ -63,14 +65,30 @@
             android:src="@drawable/ic_tune"
             android:visibility="gone" />
 
-        <!-- Umbenennen, Teilen, Löschen: in a menu, so the name has room. -->
-        <ImageButton
-            android:id="@+id/btnMore"
+        <!-- Speichern, Ergebnis speichern, Umbenennen, Teilen, Löschen, Hilfe: in a menu, so they take no room. -->
+        <FrameLayout
             android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/clip_more"
-            android:src="@drawable/ic_more_vert" />
+            android:layout_height="48dp">
+
+            <ImageButton
+                android:id="@+id/btnMore"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/clip_more"
+                android:src="@drawable/ic_more_vert" />
+
+            <!-- There is something to save in the menu. -->
+            <View
+                android:id="@+id/moreDot"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="9dp"
+                android:layout_marginEnd="9dp"
+                android:background="@drawable/bg_unsaved_dot"
+                android:visibility="gone" />
+        </FrameLayout>
     </LinearLayout>
 
     <FrameLayout
@@ -153,6 +171,7 @@
         android:layout_height="100dp"
         android:layout_marginTop="4dp" />
 
+    <!-- An original: a new region, the wand, what there is to save, the bin for the region in hand. A finished clip: the way to its original. -->
     <LinearLayout
         android:id="@+id/editRow"
         android:layout_width="match_parent"
@@ -161,6 +180,15 @@
         android:orientation="horizontal"
         android:paddingStart="12dp"
         android:paddingEnd="4dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnEditOriginal"
+            style="@style/Widget.Material3.Button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/clip_edit_original"
+            android:visibility="gone"
+            app:icon="@drawable/ic_edit" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnAddRegion"
@@ -179,10 +207,19 @@
             android:contentDescription="@string/clip_suggest"
             android:src="@drawable/ic_auto_fix" />
 
-        <View
+        <!-- "Geändert", "Ergebnis nicht aktuell", "Kein Ergebnis"; empty when the finished clip shows the edit. -->
+        <TextView
+            android:id="@+id/stateText"
             android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="end"
+            android:maxLines="1"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
 
         <ImageButton
             android:id="@+id/btnRemoveRegion"
@@ -199,6 +236,7 @@
         android:id="@+id/speedRow"
         android:layout_width="match_parent"
         android:layout_height="48dp"
+        android:layout_marginBottom="8dp"
         android:clipToPadding="false"
         android:paddingStart="12dp"
         android:paddingEnd="12dp"
@@ -208,76 +246,8 @@
             android:id="@+id/factorGroup"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:visibility="invisible"
             app:selectionRequired="true"
             app:singleLine="true"
             app:singleSelection="true" />
     </HorizontalScrollView>
-
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content">
-
-        <!-- Holds the room of the longest note, so the strip above stays where it is when the note changes. -->
-        <TextView
-            android:id="@+id/hintRoom"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center"
-            android:paddingStart="16dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="8dp"
-            android:textSize="13sp"
-            android:visibility="gone" />
-
-        <TextView
-            android:id="@+id/hint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_vertical"
-            android:gravity="center"
-            android:paddingStart="16dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="16dp"
-            android:paddingBottom="8dp"
-            android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
-    </FrameLayout>
-
-    <LinearLayout
-        android:id="@+id/saveRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="end|center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="8dp">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnEditOriginal"
-            style="@style/Widget.Material3.Button"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/clip_edit_original"
-            android:visibility="gone"
-            app:icon="@drawable/ic_edit" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSave"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:enabled="false"
-            android:text="@string/clip_save" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnSaveResult"
-            style="@style/Widget.Material3.Button"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:text="@string/clip_save_result" />
-    </LinearLayout>
 </LinearLayout>

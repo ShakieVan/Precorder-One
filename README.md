@@ -87,7 +87,15 @@ Keep the keystore and `key.properties` backed up. Without the same key, installe
   folder does not let the app write into the file, the notes go into the app's own files.
 - The editor (`ClipActivity` on an original) changes nothing but these notes ("Speichern"). "Ergebnis speichern" asks
   for a file name (`ClipNameDialog`: the name used last, or one picked from the list of finished clips, which is then
-  written over) and lets `ClipRenderer` make the finished clip. Nothing is ever cut out of an original.
+  written over) and lets `ClipRenderer` make the finished clip. Nothing is ever cut out of an original. Both are in
+  the menu behind the three dots, with the help; a dot at the menu and a word beside the buttons ("Geändert",
+  "Ergebnis nicht aktuell", "Kein Ergebnis") say what there is to save.
+- The editor has two layouts of the same views (`layout/activity_clip.xml`, `layout-land/activity_clip.xml`). Held in
+  landscape, the picture takes the height of the screen, the timeline stands beside it (`TimelineView.vertical`: the
+  clip from top to bottom, the two axes swapped while it is drawn and touched) and the two bars lie on the picture;
+  while the clip plays they step aside, and what will be burnt in shows in their place. Turning the phone puts the
+  other layout on the screen (`ClipActivity.showLayout`) without starting the activity over, so an edit and a
+  rendering in progress stay.
 - The wand in the editor proposes regions: `MotionFinder` decodes the original small and measures how much changes
   from picture to picture, `MotionRegions` picks the stretches in which clearly more moves than in the rest of the
   clip. Movement that fills most of a clip is its usual level and proposes nothing.

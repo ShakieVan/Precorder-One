@@ -124,14 +124,17 @@
     <string name="clip_factor">%1$d×</string>
     <string name="clip_factor_time_lapse">Zeitraffer %1$d×</string>
     <string name="clip_time">%1$s / %2$s</string>
-    <string name="clip_edit_hint">„+ Zeitlupe“ setzt einen Bereich an die weiße Linie, der Zauberstab dorthin, wo sich etwas bewegt. Die Ränder lassen sich ziehen; die Griffe über dem Streifen beschneiden den Clip.</string>
-    <string name="clip_edit_hint_sound">In den Bereichen ist die Vorschau stumm; das Ergebnis hat dort Ton.</string>
-    <string name="clip_state_dirty">Geändert, noch nicht gespeichert.</string>
-    <string name="clip_state_stale">Die Bearbeitung ist im Original gespeichert. Das Ergebnis zeigt sie noch nicht.</string>
-    <string name="clip_state_no_result">Zu diesem Original gibt es kein Ergebnis.</string>
-    <string name="clip_state_never_made">Zu diesem Original gibt es noch kein Ergebnis. „Ergebnis speichern“ erzeugt es.</string>
-    <string name="clip_result_hint">Fertiger Clip. Zeitlupe, Zeitraffer und Beschnitt lassen sich an seinem Original ändern.</string>
+    <!-- Beside the picture, where the timeline stands up: where the player is, and below it how long the clip is. -->
+    <string name="clip_time_stacked">%1$s\n%2$s</string>
+    <string name="clip_state_changed">Geändert</string>
+    <string name="clip_help">Hilfe</string>
+    <!-- The help of the editor, shown from its menu. Read with getText: the headings are bold. -->
+    <string name="clip_help_editor"><b>Bereiche</b>\n„+ Zeitlupe“ setzt einen Bereich an die weiße Linie. Der Zauberstab setzt Zeitlupe dorthin, wo sich deutlich mehr bewegt als im Rest. Ein Tipp auf einen Bereich nimmt ihn in die Hand: Dann lassen sich seine Ränder ziehen, das Tempo wählen (Zeitlupe oder Zeitraffer) und der Bereich mit dem Papierkorb entfernen.\n\n<b>Beschneiden</b>\nDie zwei Griffe über dem Bildstreifen (im Querformat links daneben) legen fest, wo das Ergebnis anfängt und aufhört.\n\n<b>Abspielen</b>\nEin Tipp auf das Bild hält an oder spielt weiter, ein Finger auf dem Bildstreifen spult. Im Querformat liegen die Leisten auf dem Bild: Beim Abspielen verschwinden sie nach einem Moment und kommen beim Anhalten wieder.\n\n<b>Speichern</b>\n„Speichern“ vermerkt die Bearbeitung im Original. „Ergebnis speichern“ erzeugt daraus den fertigen Clip unter dem Namen, den du angibst. Das Original selbst bleibt immer, wie es aufgenommen wurde.\n\n<b>Ergebnis einstellen</b>\nDas Regler-Symbol oben stellt Bildrate, Einblendungen und Ton des Ergebnisses ein.\n\n<b>Hinweise</b>\n„Geändert“ (und der Punkt am Menü): Es gibt etwas zu speichern.\n„Ergebnis nicht aktuell“: Die Bearbeitung ist gespeichert, der fertige Clip zeigt sie noch nicht.\n„Kein Ergebnis“: Zu diesem Original gibt es keinen fertigen Clip.</string>
+    <string name="clip_help_sound">\n\n<b>Ton</b>\nIn den Bereichen ist die Vorschau stumm; das Ergebnis hat dort Ton.</string>
+    <string name="clip_help_playing">\n\n<b>Abspielen</b>\nEin Tipp auf das Bild hält an oder spielt weiter, ein Finger auf dem Bildstreifen spult. Im Querformat liegen die Leisten auf dem Bild: Beim Abspielen verschwinden sie nach einem Moment und kommen beim Anhalten wieder.</string>
+    <string name="clip_result_hint">Fertiger Clip. Zeitlupe, Zeitraffer und Beschnitt lassen sich an seinem Original ändern: „Original bearbeiten“ öffnet es.</string>
     <string name="clip_no_original">Zu diesem Clip gibt es kein Original. Er lässt sich ansehen, aber nicht bearbeiten.</string>
+    <string name="clip_help_close">Schließen</string>
     <string name="overlay_sheet_title">Ergebnis</string>
     <string name="overlay_sheet_fps">Bildrate des Ergebnisses</string>
     <string name="overlay_sheet_fps_note">Gilt für dieses Original und wird mit „Speichern“ im Original vermerkt. Zeitlupe und Zeitraffer bleiben gleich schnell; mehr Bilder pro Sekunde laufen nur flüssiger.</string>
