@@ -2,12 +2,15 @@ package com.precorderone.audio
 
 import kotlin.math.min
 
-/** How the sound of a slow-motion stretch is made. [key] is what the settings store. */
+/** How the sound of a slow-motion or time-lapse stretch is made. [key] is what the settings store. */
 enum class SlowSound(val key: String) {
-    /** Stretched in time, the pitch as recorded. */
+    /** Stretched or squeezed in time, the pitch as recorded. */
     PITCH_KEPT("pitch"),
 
-    /** Slowed like a tape: lower by the factor, and exactly what the microphone heard. */
+    /**
+     * Slowed or sped up like a tape: lower or higher by the factor. Slowed, it is exactly what the microphone heard;
+     * sped up, what the faster tape can still hold of it.
+     */
     NATURAL("natural");
 
     companion object {
@@ -15,11 +18,14 @@ enum class SlowSound(val key: String) {
     }
 }
 
-/** Samples [start] until [end] (not included) of the recording, played [factor] times slower (1.0: as recorded). */
+/**
+ * Samples [start] until [end] (not included) of the recording, played [factor] times slower (1.0: as recorded).
+ * Below 1 it is a time lapse: 0.25 plays four times faster.
+ */
 class SoundSegment(val start: Int, val end: Int, val factor: Double)
 
 /**
- * Makes the sound of a clip with slow-motion regions. Free of Android classes, tested on the PC.
+ * Makes the sound of a clip with slow-motion and time-lapse regions. Free of Android classes, tested on the PC.
  *
  * The sound keeps step with the picture: every segment starts where the segments before it end, counted in whole
  * samples of the rounded sum, and inside a segment a moment of the recording is heard its distance from the
@@ -51,14 +57,23 @@ object SlowSoundRenderer {
         options: StretchOptions,
         sink: (FloatArray, Int) -> Unit
     ) {
-        val parts = segments.filter { it.end > it.start }
+        // A factor that is no speed means "as recorded".
+        var parts = segments.filter { it.end > it.start }.map { if (it.factor > 0.0) it else SoundSegment(it.start, it.end, 1.0) }
         if (parts.isEmpty()) return
-        val starts = outputStarts(parts)
+        var starts = outputStarts(parts)
+        // In a time lapse a part of a few samples may come out as no sample at all: it is not heard.
+        if (parts.indices.any { starts[it + 1] == starts[it] }) {
+            val all = starts
+            val heard = parts.indices.filter { all[it + 1] > all[it] }
+            if (heard.isEmpty()) return
+            starts = LongArray(heard.size + 1) { if (it < heard.size) all[heard[it]] else all.last() }
+            parts = heard.map { parts[it] }
+        }
         val writer = Writer(sink)
         when (mode) {
             SlowSound.NATURAL -> parts.forEachIndexed { index, part ->
                 val length = (starts[index + 1] - starts[index]).toInt()
-                if (slowed(part)) writer.slowed(samples, part, length) else writer.recorded(samples, part.start, length)
+                if (changed(part)) writer.atOtherSpeed(samples, part, length) else writer.recorded(samples, part.start, length)
             }
             SlowSound.PITCH_KEPT -> pitchKept(samples, sampleRate, parts, starts, options, writer)
         }
@@ -73,18 +88,20 @@ object SlowSoundRenderer {
         val starts = LongArray(segments.size + 1)
         var exact = 0.0
         segments.forEachIndexed { index, segment ->
-            exact += (segment.end - segment.start).coerceAtLeast(0) * segment.factor.coerceAtLeast(1.0)
+            exact += (segment.end - segment.start).coerceAtLeast(0) * (if (segment.factor > 0.0) segment.factor else 1.0)
             starts[index + 1] = Math.round(exact)
         }
         return starts
     }
 
-    private fun slowed(segment: SoundSegment) = segment.factor > 1.0
+    /** Slow motion or time lapse: anything but the recording's own speed. */
+    private fun changed(segment: SoundSegment) = segment.factor != 1.0
 
     /**
-     * Slow-motion segments go through the stretcher in runs; a part at the recording's speed only joins a run when
-     * it is too short to stand between two of them. Everything else is copied as it is. A run hands over to the
-     * recording a little before its first and behind its last segment, where its own sound is the recording already.
+     * Slow-motion and time-lapse segments go through the stretcher in runs; a part at the recording's speed only
+     * joins a run when it is too short to stand between two of them. Everything else is copied as it is. A run hands
+     * over to the recording a little before its first and behind its last segment, where its own sound is the
+     * recording already.
      */
     private fun pitchKept(
         samples: FloatArray,
@@ -102,9 +119,9 @@ object SlowSoundRenderer {
         var written = 0
         while (index < parts.size) {
             var lead = 0
-            if (!slowed(parts[index])) {
+            if (!changed(parts[index])) {
                 val length = (starts[index + 1] - starts[index]).toInt()
-                val runFollows = index + 1 < parts.size && slowed(parts[index + 1])
+                val runFollows = index + 1 < parts.size && changed(parts[index + 1])
                 // The run that follows starts inside this part.
                 if (runFollows) lead = min(reach, length - written)
                 writer.recorded(samples, parts[index].start + written, length - written - lead)
@@ -138,8 +155,8 @@ object SlowSoundRenderer {
         var last = first
         while (last + 1 < parts.size) {
             val next = parts[last + 1]
-            val joins = slowed(next) ||
-                (next.end - next.start < shortest && last + 2 < parts.size && slowed(parts[last + 2]))
+            val joins = changed(next) ||
+                (next.end - next.start < shortest && last + 2 < parts.size && changed(parts[last + 2]))
             if (!joins) break
             last++
         }
@@ -197,10 +214,14 @@ object SlowSoundRenderer {
             for (i in 0 until count) put(sample(samples, from + i))
         }
 
-        /** [segment] slowed like a tape to [length] samples. */
-        fun slowed(samples: FloatArray, segment: SoundSegment, length: Int) {
+        /** [segment] slowed down or sped up like a tape to [length] samples. */
+        fun atOtherSpeed(samples: FloatArray, segment: SoundSegment, length: Int) {
             val step = (segment.end - segment.start).toDouble() / length
-            for (i in 0 until length) put(SincInterpolator.at(samples, segment.start + i * step))
+            if (step <= 1.0) {
+                for (i in 0 until length) put(SincInterpolator.at(samples, segment.start + i * step))
+            } else {
+                for (i in 0 until length) put(SincInterpolator.at(samples, segment.start + i * step, step))
+            }
         }
 
         private fun put(value: Float) {

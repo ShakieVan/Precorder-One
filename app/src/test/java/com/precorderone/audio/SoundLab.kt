@@ -137,6 +137,9 @@ internal object SoundReports {
             // Up to here the lines get the very long window.
             if (k <= 6) offDeep = max(offDeep, change)
             strongest = max(strongest, power(b, bin))
+            if (System.getProperty("details") != null) {
+                println("%-28s line at %d Hz: %+.1f dB".format(name, 50 * k, 10 * log10(power(b, bin) / power(a, bin))))
+            }
         }
         var between = 0.0
         for (bin in 8 until (700 / binHz).toInt()) {
@@ -338,9 +341,88 @@ fun main(args: Array<String>) {
                 }
             }
         }
+        "checksum" -> {
+            // One number per slow-motion clip: run before and after a change to the stretcher, they tell whether the
+            // sound of a slow motion is still the same to the last bit.
+            val plans = listOf(
+                listOf(SoundSegment(4_800, 48_000, 1.0), SoundSegment(48_000, 72_000, 8.0), SoundSegment(72_000, 120_000, 1.0)),
+                listOf(SoundSegment(0, 100_000, 4.0)),
+                listOf(SoundSegment(1_000, 9_000, 1.0), SoundSegment(9_000, 15_001, 2.5), SoundSegment(15_001, 30_000, 1.0)),
+                listOf(SoundSegment(0, 5_000, 8.0), SoundSegment(5_000, 12_000, 1.0), SoundSegment(12_000, 20_000, 16.0)),
+                listOf(SoundSegment(2_000, 6_000, 2.0), SoundSegment(6_000, 9_000, 32.0), SoundSegment(9_000, 9_500, 1.0), SoundSegment(9_500, 14_000, 1.37)),
+                listOf(SoundSegment(60_000, 100_000, 2.0), SoundSegment(100_000, 172_000, 1.0), SoundSegment(172_000, 172_800, 4.0))
+            )
+            val sounds = listOf("scene" to TestSounds.scene(), "clicks" to TestSounds.clicks(clickAt, 3.6), "hum" to TestSounds.hum(3.6))
+            for ((name, x) in sounds) {
+                for (sampleRate in listOf(48_000, 44_100, 8_000)) {
+                    for (mode in SlowSound.values()) {
+                        plans.forEachIndexed { number, plan ->
+                            val crc = java.util.zip.CRC32()
+                            var length = 0L
+                            SlowSoundRenderer.render(x, sampleRate, plan, mode) { block, count ->
+                                for (i in 0 until count) {
+                                    val bits = java.lang.Float.floatToRawIntBits(block[i])
+                                    crc.update(bits)
+                                    crc.update(bits ushr 8)
+                                    crc.update(bits ushr 16)
+                                    crc.update(bits ushr 24)
+                                }
+                                length += count
+                            }
+                            println("%-6s %5d Hz %-10s plan %d: %d samples, %08x".format(name, sampleRate, mode, number, length, crc.value))
+                        }
+                    }
+                }
+            }
+        }
+        "lapse" -> {
+            // The test sounds in a time lapse: "lapse bn3 bn2" compares variants of the stretcher.
+            val variants = if (args.size > 1) args.drop(1) else listOf("bn3")
+            for (factor in listOf(0.8, 0.5, 0.25)) {
+                val lapseClicks = listOf(24_000, 48_000, 60_000, 62_880, 96_000, 120_000, 144_000)
+                fun tape(x: FloatArray) = SoundChecks.stretch(x, rate, factor, SlowSound.NATURAL)
+                SoundReports.sine("[tape] ${factor}x sine 1000", tape(TestSounds.sine(1000.0, 4.0)), 1000.0 / factor)
+                // A pitch the faster tape cannot hold: what is left of it, wherever it ends up.
+                val high = TestSounds.sine(15_000.0, 2.0)
+                val left = tape(high)
+                println(
+                    "%-28s %.1f dB against the recording".format(
+                        "[tape] ${factor}x sine 15000", SoundChecks.rmsDb(left, left.size / 5, left.size * 4 / 5) - SoundChecks.rmsDb(high)
+                    )
+                )
+                SoundReports.clicks("[tape] ${factor}x clicks", tape(TestSounds.clicks(lapseClicks, 4.0)), lapseClicks.map { (it * factor).toInt() })
+                SoundReports.noise("[tape] ${factor}x rumble", TestSounds.rumble(8.0), tape(TestSounds.rumble(8.0)))
+                SoundReports.noise("[tape] ${factor}x noise", TestSounds.noise(8.0), tape(TestSounds.noise(8.0)))
+                for (variant in variants) {
+                    val options = options(variant)
+                    val tag = "[$variant] ${factor}x "
+                    fun pitch(x: FloatArray) = SoundChecks.stretch(x, rate, factor, SlowSound.PITCH_KEPT, options)
+                    SoundReports.sine(tag + "sine 1000", pitch(TestSounds.sine(1000.0, 4.0)), 1000.0)
+                    SoundReports.sine(tag + "sine 220", pitch(TestSounds.sine(220.0, 4.0)), 220.0)
+                    val hum = TestSounds.hum(6.0)
+                    SoundReports.hum(tag + "hum", hum, pitch(hum))
+                    val clicked = pitch(TestSounds.clicks(lapseClicks, 4.0))
+                    SoundReports.clicks(tag + "clicks", clicked, lapseClicks.map { (it * factor).toInt() })
+                    if (System.getProperty("details") != null) {
+                        SoundReports.clickDetails(tag, clicked, lapseClicks.map { (it * factor).toInt() }, 0.64)
+                    }
+                    val noise = TestSounds.noise(8.0)
+                    SoundReports.noise(tag + "noise", noise, pitch(noise))
+                    val rumble = TestSounds.rumble(8.0)
+                    SoundReports.noise(tag + "rumble", rumble, pitch(rumble))
+                    // The bang late enough to leave half a second of background before it in the time lapse.
+                    val bang = TestSounds.noise(5.0, 0.003f)
+                    TestSounds.impact(bang, 3 * rate, 0.8f, 1)
+                    SoundReports.bang(tag + "bang", pitch(bang), (3 * rate * factor).toInt())
+                    // Everything at once: how loud it is as a whole, and in each octave.
+                    val scene = TestSounds.scene()
+                    SoundReports.noise(tag + "scene", scene, pitch(scene))
+                }
+            }
+        }
         "speed" -> {
             val x = TestSounds.scene()
-            for (factor in listOf(4.0, 8.0, 32.0)) {
+            for (factor in listOf(4.0, 8.0, 32.0, 0.5, 0.25)) {
                 for (mode in SlowSound.values()) {
                     var best = Long.MAX_VALUE
                     var length = 0L
@@ -350,7 +432,12 @@ fun main(args: Array<String>) {
                         SlowSoundRenderer.render(x, rate, listOf(SoundSegment(0, x.size, factor)), mode) { _, count -> length += count }
                         best = min(best, System.nanoTime() - start)
                     }
-                    println("%s %.0fx: %.1f ms per second of output".format(mode, factor, best / 1e6 / (length.toDouble() / rate)))                }
+                    println(
+                        "%s %sx: %.1f ms per second of output, %.1f ms per second of recording".format(
+                            mode, factor, best / 1e6 / (length.toDouble() / rate), best / 1e6 / (x.size.toDouble() / rate)
+                        )
+                    )
+                }
             }
         }
         else -> {
